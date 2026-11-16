@@ -1,0 +1,14 @@
+[package]
+name = "oxitune-plugins"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+oxitune-core = { path = "../core" }
+rustfft = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# TLS için işletim sisteminin kendi kitaplığı (Windows'ta SChannel): C derleyicisi gerekmez.
+ureq = { version = "2", default-features = false, features = ["native-tls"] }
+native-tls = "0.2"
+sha2 = "0.10"

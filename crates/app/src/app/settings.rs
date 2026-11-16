@@ -1,0 +1,232 @@
+//! Ayarlar penceresi ve GitHub'dan güncelleme denetimi.
+
+use std::path::PathBuf;
+
+use eframe::egui::{self, RichText};
+use oxitune_core::{tr, trf, Lang};
+use oxitune_plugins::update::{self, Release};
+
+use super::{install_fonts, App, BgMsg};
+use crate::theme::{self, ThemeKind};
+
+/// Çalışan sürüm (Cargo.toml'daki sürümle aynıdır).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Default)]
+pub struct UpdateState {
+    pub checking: bool,
+    pub downloading: bool,
+    /// Daha yeni bir sürüm varsa onun bilgileri.
+    pub release: Option<Release>,
+    /// Pencerede gösterilen son durum iletisi.
+    pub message: String,
+}
+
+impl App {
+    /// GitHub'dan en yeni sürümü sorar (arka planda). `manual`: kullanıcı
+    /// "Denetle"ye bastı; sonuç iletisi her durumda gösterilir.
+    pub(super) fn check_for_updates(&mut self, manual: bool) {
+        if self.update.checking || self.update.downloading {
+            return;
+        }
+        self.update.checking = true;
+        if manual {
+            self.update.message = tr("Checking…", "Denetleniyor…").to_string();
+        }
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let result = update::latest();
+            let _ = tx.send(BgMsg::Update { manual, result });
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn on_update_checked(&mut self, manual: bool, result: Result<Option<Release>, String>) {
+        self.update.checking = false;
+        match result {
+            Ok(Some(release)) if release.is_newer_than(VERSION) => {
+                self.status = trf!("Update available: version {}", "Güncelleme var: sürüm {}", release.version);
+                self.update.message = trf!("Version {} is available", "{} sürümü çıktı", release.version);
+                self.update.release = Some(release);
+            }
+            Ok(_) => {
+                self.update.release = None;
+                self.update.message = trf!("Oxitune is up to date (version {})", "Oxitune güncel (sürüm {})", VERSION);
+            }
+            // Otomatik denetim sessizce başarısız olabilir (ağ yok); elle yapılan bildirilir.
+            Err(e) if manual => {
+                self.update.message = trf!("Could not check for updates: {}", "Güncellemeler denetlenemedi: {}", e);
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Kurulum programını indirir (sağlama toplamı doğrulanır) ve çalıştırır.
+    pub(super) fn install_update(&mut self) {
+        let Some(release) = self.update.release.clone() else { return };
+        if self.update.downloading {
+            return;
+        }
+        self.update.downloading = true;
+        self.update.message = tr("Downloading the update…", "Güncelleme indiriliyor…").to_string();
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let dir = std::env::temp_dir().join("oxitune-update");
+            let result = update::download_installer(&release, &dir);
+            let _ = tx.send(BgMsg::UpdateDownloaded(result));
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn on_update_downloaded(&mut self, result: Result<PathBuf, String>) {
+        self.update.downloading = false;
+        match result {
+            Ok(installer) => match std::process::Command::new(&installer).arg("--update").spawn() {
+                Ok(_) => {
+                    self.update.message =
+                        tr("Installing… Oxitune will restart", "Kuruluyor… Oxitune yeniden başlayacak").to_string();
+                    // Kurulum programı, uygulama kapanınca dosyaları değiştirir ve yeniden başlatır.
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(e) => {
+                    self.update.message =
+                        trf!("Could not start the installer: {}", "Kurulum programı başlatılamadı: {}", e);
+                }
+            },
+            Err(e) => self.update.message = trf!("Update failed: {}", "Güncelleme başarısız: {}", e),
+        }
+    }
+
+    pub(super) fn ui_settings(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(460.0);
+        let heading = |ui: &mut egui::Ui, text: &str| {
+            ui.add_space(6.0);
+            ui.label(RichText::new(text).strong().size(15.0));
+            ui.separator();
+        };
+
+        heading(ui, tr("General", "Genel"));
+        egui::Grid::new("settings-general").num_columns(2).spacing([20.0, 10.0]).show(ui, |ui| {
+            ui.label(tr("Language", "Dil"));
+            egui::ComboBox::from_id_salt("settings-language")
+                .selected_text(self.lang.label())
+                .show_ui(ui, |ui| {
+                    for lang in Lang::ALL {
+                        if ui.selectable_label(self.lang == lang, lang.label()).clicked() {
+                            self.set_language(lang);
+                        }
+                    }
+                });
+            ui.end_row();
+
+            ui.label(tr("Theme", "Tema"));
+            egui::ComboBox::from_id_salt("settings-theme")
+                .selected_text(self.theme.label())
+                .show_ui(ui, |ui| {
+                    for kind in ThemeKind::ALL {
+                        if ui.selectable_label(self.theme == kind, kind.label()).clicked() {
+                            self.theme = kind;
+                            theme::apply(ui.ctx(), kind);
+                            install_fonts(ui.ctx(), kind);
+                        }
+                    }
+                });
+            ui.end_row();
+        });
+
+        heading(ui, tr("Online", "Çevrimiçi"));
+        ui.checkbox(
+            &mut self.auto_online,
+            tr("Fetch info, cover art and lyrics online automatically", "Bilgi, kapak ve sözleri çevrimiçi otomatik getir"),
+        );
+        if ui
+            .checkbox(&mut self.write_tags, tr("Write found info to the file tags", "Bulunan bilgileri dosya etiketlerine yaz"))
+            .changed()
+        {
+            self.queue_tag_writes();
+        }
+
+        heading(ui, tr("Keyboard", "Klavye"));
+        if ui
+            .checkbox(
+                &mut self.global_media_keys,
+                tr("Capture media keys globally", "Medya tuşlarını genel olarak yakala"),
+            )
+            .changed()
+        {
+            let enabled = self.global_media_keys;
+            if let Some(taskbar) = self.taskbar.as_mut() {
+                taskbar.set_media_keys(enabled);
+            }
+        }
+        ui.label(
+            RichText::new(tr(
+                "Normally not needed: Windows already sends the media keys to the player.",
+                "Normalde gerekmez: Windows medya tuşlarını zaten çalara iletir.",
+            ))
+            .small()
+            .weak(),
+        );
+
+        heading(ui, tr("Updates", "Güncellemeler"));
+        ui.label(RichText::new(format!("Oxitune {VERSION}")).strong());
+        ui.checkbox(
+            &mut self.auto_update_check,
+            tr("Check for updates automatically", "Güncellemeleri otomatik denetle"),
+        )
+        .on_hover_text(tr(
+            "Asks GitHub for the latest version once at startup. Nothing about you or your music is sent.",
+            "Açılışta GitHub'dan en yeni sürümü bir kez sorar. Sizinle ya da müziğinizle ilgili hiçbir şey gönderilmez.",
+        ));
+
+        let busy = self.update.checking || self.update.downloading;
+        let mut check = false;
+        let mut install = false;
+        let release = self.update.release.clone();
+        ui.horizontal(|ui| {
+            check = ui
+                .add_enabled(!busy, egui::Button::new(tr("Check for updates", "Güncellemeleri denetle")))
+                .clicked();
+            if let Some(release) = &release {
+                let ready = release.installer.is_some();
+                install = ui
+                    .add_enabled(!busy && ready, egui::Button::new(tr("Download and install", "İndir ve kur")))
+                    .on_disabled_hover_text(tr(
+                        "This release has no installer file.",
+                        "Bu sürümde kurulum dosyası yok.",
+                    ))
+                    .clicked();
+            }
+            if busy {
+                ui.spinner();
+            }
+        });
+        if !self.update.message.is_empty() {
+            ui.label(&self.update.message);
+        }
+        if let Some(release) = &release {
+            if !release.notes.is_empty() {
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&release.notes).small()).wrap());
+                });
+            }
+            if !release.page_url.is_empty() {
+                ui.hyperlink_to(tr("View the release on GitHub", "Sürümü GitHub'da görüntüle"), &release.page_url);
+            }
+        }
+        if check {
+            self.check_for_updates(true);
+        }
+        if install {
+            self.install_update();
+        }
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("GitHub").weak());
+            ui.hyperlink_to(update::REPO, format!("https://github.com/{}", update::REPO));
+        });
+    }
+}

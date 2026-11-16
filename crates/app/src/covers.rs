@@ -1,0 +1,188 @@
+//! Küçük albüm kapakları için arka planda çözen doku önbelleği. Kütüphane
+//! ızgarası ve çalma listesi başlıkları yüzlerce kapak gösterebilir; çözme
+//! arayüz iş parçacığını bloklamasın diye tek bir işçi iş parçacığında yapılır.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use eframe::egui::{self, Color32, TextureHandle, TextureId, Vec2};
+
+use crate::enrich;
+
+/// Kapak dokusunun uzun kenarı (piksel).
+const THUMB: u32 = 220;
+/// Bu kadar doku aşılırsa en uzun süredir kullanılmayanlar bırakılır.
+const MAX_TEXTURES: usize = 600;
+const KEEP_TEXTURES: usize = 450;
+/// Kare başına en fazla bu kadar doku oluşturulur (takılmayı önler).
+const UPLOADS_PER_FRAME: usize = 6;
+
+#[derive(Clone, Copy)]
+pub struct CoverRef {
+    pub id: TextureId,
+    pub size: Vec2,
+    pub accent: Option<Color32>,
+}
+
+enum State {
+    Loading,
+    Missing,
+    Ready(TextureHandle, Option<Color32>),
+}
+
+struct Entry {
+    state: State,
+    used: u64,
+}
+
+struct Loaded {
+    key: PathBuf,
+    image: Option<(egui::ColorImage, Option<Color32>)>,
+}
+
+pub struct CoverCache {
+    requests: Sender<PathBuf>,
+    results: Receiver<Loaded>,
+    entries: HashMap<PathBuf, Entry>,
+    tick: u64,
+}
+
+impl CoverCache {
+    pub fn new(ctx: egui::Context, data_dir: PathBuf) -> Self {
+        let (requests, request_rx) = mpsc::channel::<PathBuf>();
+        let (result_tx, results) = mpsc::channel::<Loaded>();
+        std::thread::spawn(move || {
+            for key in request_rx {
+                let image = enrich::load_cover_bytes(&data_dir, &key).and_then(|bytes| decode(&bytes));
+                if result_tx.send(Loaded { key, image }).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        CoverCache { requests, results, entries: HashMap::new(), tick: 0 }
+    }
+
+    /// Her karenin başında çağrılır: biten çözmeleri dokuya çevirir.
+    pub fn begin_frame(&mut self, ctx: &egui::Context) {
+        self.tick += 1;
+        for _ in 0..UPLOADS_PER_FRAME {
+            let Ok(loaded) = self.results.try_recv() else { break };
+            let state = match loaded.image {
+                Some((image, accent)) => {
+                    let name = format!("cover:{}", loaded.key.display());
+                    State::Ready(ctx.load_texture(name, image, egui::TextureOptions::LINEAR), accent)
+                }
+                None => State::Missing,
+            };
+            self.entries.insert(loaded.key, Entry { state, used: self.tick });
+        }
+        if self.entries.len() > MAX_TEXTURES {
+            let mut by_age: Vec<(u64, PathBuf)> =
+                self.entries.iter().map(|(k, e)| (e.used, k.clone())).collect();
+            by_age.sort();
+            for (_, key) in by_age.into_iter().take(self.entries.len() - KEEP_TEXTURES) {
+                self.entries.remove(&key);
+            }
+        }
+        // Sırada bekleyen çözme varken kalan kareler de çizilsin.
+        if self.entries.values().any(|e| matches!(e.state, State::Loading)) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
+    }
+
+    /// Kapak hazırsa döndürür; ilk istekte arka planda yüklemeyi başlatır.
+    pub fn get(&mut self, key: &Path) -> Option<CoverRef> {
+        let tick = self.tick;
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.used = tick;
+            return match &entry.state {
+                State::Ready(texture, accent) => {
+                    Some(CoverRef { id: texture.id(), size: texture.size_vec2(), accent: *accent })
+                }
+                _ => None,
+            };
+        }
+        self.entries.insert(key.to_path_buf(), Entry { state: State::Loading, used: tick });
+        let _ = self.requests.send(key.to_path_buf());
+        None
+    }
+
+    /// Yeni kapak indirildiğinde eski ("yok") kaydı atar; yeniden yüklenir.
+    pub fn invalidate(&mut self, key: &Path) {
+        self.entries.remove(key);
+    }
+}
+
+fn decode(bytes: &[u8]) -> Option<(egui::ColorImage, Option<Color32>)> {
+    let decoded = image::load_from_memory(bytes).ok()?;
+    let rgba = decoded.thumbnail(THUMB, THUMB).to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let accent = dominant_color(&rgba);
+    Some((egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), accent))
+}
+
+/// Resmin baskın (canlı) rengi: doygun ve parlak pikseller daha çok sayılır,
+/// böylece gri/siyah zeminli bir kapakta da öne çıkan renk bulunur.
+pub fn dominant_color(img: &image::RgbaImage) -> Option<Color32> {
+    if img.width() == 0 || img.height() == 0 {
+        return None;
+    }
+    let small = image::imageops::thumbnail(img, 24, 24);
+    let (mut r, mut g, mut b, mut total) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for px in small.pixels() {
+        if px[3] < 128 {
+            continue;
+        }
+        let (rf, gf, bf) = (px[0] as f64 / 255.0, px[1] as f64 / 255.0, px[2] as f64 / 255.0);
+        let max = rf.max(gf).max(bf);
+        let min = rf.min(gf).min(bf);
+        let saturation = if max > 0.0 { (max - min) / max } else { 0.0 };
+        // Canlı VE parlak pikseller öne çıkar: koyu ama doygun bir zemin (lacivert gibi)
+        // parlak bir nesnenin (turuncu güneş gibi) rengini bastırıp donuk bir karışım üretmesin.
+        let weight = 0.03 + saturation * saturation * max * max;
+        r += rf * weight;
+        g += gf * weight;
+        b += bf * weight;
+        total += weight;
+    }
+    (total > 0.0).then(|| {
+        Color32::from_rgb((r / total * 255.0) as u8, (g / total * 255.0) as u8, (b / total * 255.0) as u8)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid(color: [u8; 4], w: u32, h: u32) -> image::RgbaImage {
+        image::RgbaImage::from_pixel(w, h, image::Rgba(color))
+    }
+
+    #[test]
+    fn solid_colours_are_returned_as_they_are() {
+        let red = dominant_color(&solid([200, 20, 20, 255], 40, 40)).unwrap();
+        assert!(red.r() > 190 && red.g() < 40 && red.b() < 40, "{red:?}");
+        let grey = dominant_color(&solid([120, 120, 120, 255], 40, 40)).unwrap();
+        assert!((grey.r() as i32 - 120).abs() <= 1 && grey.r() == grey.g() && grey.g() == grey.b());
+    }
+
+    #[test]
+    fn vivid_pixels_win_over_a_grey_background() {
+        let mut img = solid([100, 100, 100, 255], 48, 48);
+        for y in 0..48 {
+            for x in 0..16 {
+                img.put_pixel(x, y, image::Rgba([20, 60, 230, 255]));
+            }
+        }
+        let c = dominant_color(&img).unwrap();
+        assert!(c.b() > c.r() + 40, "mavi öne çıkmalı: {c:?}");
+    }
+
+    #[test]
+    fn transparent_or_empty_images_have_no_colour() {
+        assert_eq!(dominant_color(&solid([255, 0, 0, 0], 10, 10)), None);
+        assert_eq!(dominant_color(&image::RgbaImage::new(0, 0)), None);
+    }
+}

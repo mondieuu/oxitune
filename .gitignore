@@ -1,0 +1,14 @@
+# Build output
+/target
+/dist
+
+# Portable user data created next to the exe while developing
+oxitune-data/
+*.res
+
+# Editors / OS
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

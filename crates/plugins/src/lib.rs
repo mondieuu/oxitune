@@ -1,0 +1,21 @@
+//! Oxitune ile gelen eklentiler.
+//!
+//! * [`eq`] — 10 bantlı grafik ekolayzır (ses işleme eklentisi)
+//! * [`spectrum`] — spektrum / dalga formu görselleştirici (dinleyici eklenti)
+//! * [`lyrics`] — LRC ayrıştırıcı, yerel ve çevrimiçi şarkı sözü kaynağı
+//! * [`metadata`] — eksik etiketleri ve albüm kapağını çevrimiçi arar
+//! * [`update`] — GitHub sürümlerinden güncelleme denetimi ve doğrulamalı indirme
+
+pub mod biography;
+pub mod eq;
+pub mod lyrics;
+pub mod metadata;
+mod net;
+pub mod spectrum;
+pub mod update;
+
+pub use biography::Biography;
+pub use eq::{preset_label, Equalizer, EqSettings, BAND_FREQUENCIES, MAX_GAIN_DB, PRESETS};
+pub use lyrics::{LyricLine, Lyrics};
+pub use metadata::OnlineInfo;
+pub use spectrum::SpectrumAnalyzer;
