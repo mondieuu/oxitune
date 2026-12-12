@@ -6,8 +6,8 @@ use eframe::egui::{self, RichText};
 use oxitune_core::{tr, trf, Lang};
 use oxitune_plugins::update::{self, Release};
 
-use super::{install_fonts, App, BgMsg};
-use crate::theme::{self, ThemeKind};
+use super::{App, BgMsg};
+use crate::theme::ThemeKind;
 
 /// Çalışan sürüm (Cargo.toml'daki sürümle aynıdır).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -113,6 +113,7 @@ impl App {
                 .show_ui(ui, |ui| {
                     for lang in Lang::ALL {
                         if ui.selectable_label(self.lang == lang, lang.label()).clicked() {
+                            self.lang_auto = false;
                             self.set_language(lang);
                         }
                     }
@@ -125,9 +126,7 @@ impl App {
                 .show_ui(ui, |ui| {
                     for kind in ThemeKind::ALL {
                         if ui.selectable_label(self.theme == kind, kind.label()).clicked() {
-                            self.theme = kind;
-                            theme::apply(ui.ctx(), kind);
-                            install_fonts(ui.ctx(), kind);
+                            self.set_theme(ui.ctx(), kind);
                         }
                     }
                 });

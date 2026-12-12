@@ -8,7 +8,7 @@ use egui_extras::{Column, TableBuilder};
 use oxitune_core::plugin::lock;
 use oxitune_core::{
     fmt_time, scan_paths, set_lang, tr, trf, AudioEngine, Lang, Library, PlaybackOrder, Playlist,
-    PlaylistKind, PluginInfo, ProcessorChain, Track, SUPPORTED_EXTENSIONS,
+    PlaylistKind, PluginInfo, ProcessorChain, Queue, Track, SUPPORTED_EXTENSIONS,
 };
 use oxitune_plugins::{
     preset_label, Equalizer, Lyrics, SpectrumAnalyzer, BAND_FREQUENCIES, MAX_GAIN_DB, PRESETS,
@@ -24,8 +24,13 @@ use oxitune_plugins::jellyfin::ListOp;
 use oxitune_plugins::update::Release;
 
 mod modern;
+mod phone;
 mod server;
 mod settings;
+mod upload;
+
+pub use phone::list_cover;
+use phone::QUEUE;
 
 const ACCENT: Color32 = Color32::from_rgb(240, 160, 60);
 /// Filtreli kütüphane görünümünde çizilen en fazla satır.
@@ -40,6 +45,8 @@ enum PlayState {
 
 enum ScanTarget {
     Playlist { index: usize, play_first: bool },
+    /// Dosyaları listeye eklemeden hemen çal (telefon görünümü).
+    Queue,
     Library,
 }
 
@@ -53,6 +60,7 @@ enum BgMsg {
     Update { manual: bool, result: Result<Option<Release>, String> },
     UpdateDownloaded(Result<PathBuf, String>),
     Server(server::ServerMsg),
+    Upload(u64, upload::UploadMsg),
 }
 
 enum RowAction {
@@ -94,6 +102,8 @@ pub struct App {
     /// Ses işleme zinciri (yüklü eklenti listesi için).
     chain: ProcessorChain,
     lang: Lang,
+    /// Dil, Windows'un dilini mi izliyor?
+    lang_auto: bool,
     /// Medya tuşları genel kısayol olarak kayıtlı mı (arka planda da çalışır).
     global_media_keys: bool,
     settings_open: bool,
@@ -101,6 +111,10 @@ pub struct App {
     update: settings::UpdateState,
     /// Jellyfin sunucusu: oturum ve süren işler.
     server: server::ServerState,
+    upload: upload::UploadState,
+    /// Telefon görünümünün durumu ve çalma sırası.
+    phone: phone::PhoneState,
+    queue: Queue,
 
     playlists: Vec<Playlist>,
     active: usize,
@@ -214,14 +228,12 @@ impl App {
             eq,
             spectrum,
             chain: chain_handle,
-            server: server::ServerState::start(
-                saved.server,
-                saved.device_id,
-                data_dir.clone(),
-                tx.clone(),
-                cc.egui_ctx.clone(),
-            ),
+            server: server::ServerState::start(&saved, data_dir.clone(), tx.clone(), cc.egui_ctx.clone()),
+            upload: Default::default(),
+            phone: phone::PhoneState::new(saved.local_only),
+            queue: Queue::default(),
             lang: saved.lang,
+            lang_auto: saved.lang_auto,
             global_media_keys: saved.global_media_keys,
             settings_open: false,
             auto_update_check: saved.auto_update_check,
@@ -273,7 +285,7 @@ impl App {
             rng: seed | 1,
         };
 
-        enrich::register_server_images(&app.library.tracks);
+        enrich::register_server_images(&app.library.tracks, &app.playlists);
         // Açılışta GitHub'dan yeni sürüm var mı (arka planda, ayardan kapatılabilir).
         if app.auto_update_check {
             app.check_for_updates(false);
@@ -286,8 +298,8 @@ impl App {
         // "Birlikte aç" / komut satırı: verilen dosya ve klasörleri ekle, ilkini çal.
         let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
         if !args.is_empty() {
-            let index = app.target_playlist();
-            app.scan(args, ScanTarget::Playlist { index, play_first: true });
+            let target = app.play_target(true);
+            app.scan(args, target);
         }
         // Önceki oturumda bulunup henüz dosyaya yazılmamış bilgiler.
         app.queue_tag_writes();
@@ -313,6 +325,11 @@ impl App {
             vis_mode: self.vis_mode,
             theme: self.theme,
             lang: self.lang,
+            lang_auto: self.lang_auto,
+            local_only: self.phone.local_only,
+            quality: self.server.quality,
+            downloads: self.server.pinned.iter().map(phone::View::key).collect(),
+            download_files: self.pinned_files(),
             global_media_keys: self.global_media_keys,
             auto_update_check: self.auto_update_check,
             auto_online: self.auto_online,
@@ -332,6 +349,14 @@ impl App {
     }
 
     // ---- arka plan işleri -------------------------------------------------
+
+    /// Sürüklenen ya da komut satırından gelen dosyaların gideceği yer.
+    fn play_target(&mut self, play_first: bool) -> ScanTarget {
+        if self.is_phone() {
+            return ScanTarget::Queue;
+        }
+        ScanTarget::Playlist { index: self.target_playlist(), play_first }
+    }
 
     fn scan(&mut self, paths: Vec<PathBuf>, target: ScanTarget) {
         if paths.is_empty() {
@@ -360,6 +385,10 @@ impl App {
                             self.lib_tree_stale = true;
                             self.status = trf!("Scanned {count} tracks into the library", "Kütüphaneye {count} parça tarandı");
                         }
+                        ScanTarget::Queue if tracks.is_empty() => {
+                            self.notify(tr("No audio files found", "Ses dosyası bulunamadı"));
+                        }
+                        ScanTarget::Queue => self.play_queue(tracks, 0, None),
                         ScanTarget::Playlist { index, play_first } => {
                             // Tarama sürerken liste silinmiş ya da dinamik bir sekmeye geçilmiş olabilir.
                             let normal = self.playlists.get(index).is_some_and(|p| p.kind == PlaylistKind::Normal && p.server_id.is_none());
@@ -396,6 +425,7 @@ impl App {
                 BgMsg::Enriched(result) => self.apply_enrichment(result),
                 BgMsg::Update { manual, result } => self.on_update_checked(manual, result),
                 BgMsg::Server(msg) => self.on_server(msg),
+                BgMsg::Upload(run, msg) => self.on_upload(run, msg),
                 BgMsg::UpdateDownloaded(result) => self.on_update_downloaded(result),
                 BgMsg::Bio { artist, result } => {
                     if self.modern.bio.artist == artist {
@@ -448,6 +478,7 @@ impl App {
         let playlist_tracks = self.playlists.iter_mut().flat_map(|p| p.tracks.iter_mut());
         for track in playlist_tracks
             .chain(self.library.tracks.iter_mut())
+            .chain(self.queue.tracks.iter_mut())
             .chain(self.now_playing.iter_mut())
             .filter(|t| t.path == result.path)
         {
@@ -564,7 +595,7 @@ impl App {
                 self.media_cover = rgba.save(&file).ok().map(|_| file);
                 let size = [rgba.width() as usize, rgba.height() as usize];
                 let pixels = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                self.ctx.load_texture("cover", pixels, egui::TextureOptions::LINEAR)
+                self.ctx.load_texture("cover", pixels, crate::covers::SMOOTH)
             });
     }
 
@@ -592,15 +623,12 @@ impl App {
     // ---- çalma denetimi ---------------------------------------------------
 
     fn play_at(&mut self, playlist: usize, index: usize) {
-        let Some(track) = self.playlists.get(playlist).and_then(|p| p.tracks.get(index)).cloned()
-        else {
-            return;
-        };
+        let Some(track) = self.tracks_of(playlist).get(index).cloned() else { return };
         if self.wait_for_download(playlist, index, &track) {
             return;
         }
         let Some(engine) = self.engine.as_mut() else {
-            self.status = tr("No audio device; cannot play", "Ses aygıtı yok; çalınamıyor").into();
+            self.notify(tr("No audio device; cannot play", "Ses aygıtı yok; çalınamıyor"));
             return;
         };
         match engine.play(&track.path) {
@@ -637,7 +665,7 @@ impl App {
             Err(e) => {
                 // Bozuk dosyada takılıp kalma: konumu ilerlet ki İleri bir sonrakine geçsin.
                 self.playing = Some((playlist, index));
-                self.status = format!("{}: {e}", track.title);
+                self.notify(format!("{}: {e}", track.title));
                 self.stop_keep_position();
             }
         }
@@ -677,6 +705,12 @@ impl App {
                 }
                 self.state = PlayState::Playing;
             }
+            PlayState::Stopped if self.is_phone() => {
+                // Sırada bir şey yoksa çalınacak parça da yoktur.
+                if let Some((playlist, index)) = self.playing {
+                    self.play_at(playlist, index);
+                }
+            }
             PlayState::Stopped => {
                 let index = self
                     .selected
@@ -689,6 +723,9 @@ impl App {
 
     /// Sıradaki (ya da önceki) parçaya geçer. `auto`: parça kendiliğinden bitti.
     fn step(&mut self, forward: bool, auto: bool) {
+        if let Some((QUEUE, index)) = self.playing {
+            return self.step_queue(index, forward, auto);
+        }
         let (playlist, current) = match self.playing {
             Some((pl, i)) if pl < self.playlists.len() => (pl, Some(i)),
             _ => (self.active, None),
@@ -807,9 +844,10 @@ impl App {
         // Hiç normal liste kalmayabilir: dosya eklenirken `target_playlist`
         // gerekirse "Varsayılan" adıyla yenisini oluşturur.
         self.playlists.remove(index);
+        self.phone.rev += 1;
         self.playing = match self.playing {
             Some((pl, _)) if pl == index => None,
-            Some((pl, i)) if pl > index => Some((pl - 1, i)),
+            Some((pl, i)) if pl != QUEUE && pl > index => Some((pl - 1, i)),
             other => other,
         };
         if self.active > index || self.active >= self.playlists.len() {
@@ -872,9 +910,16 @@ impl App {
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
-            let play_first = self.state == PlayState::Stopped;
-            let index = self.target_playlist();
-            self.scan(dropped, ScanTarget::Playlist { index, play_first });
+            if self.is_phone() && self.upload.slide.is_open() && self.upload.stage == upload::Stage::Pick {
+                // Yükleme ekranına bırakılan dosya yüklenir.
+                self.send_upload(dropped[0].clone());
+            } else {
+                let target = self.play_target(self.state == PlayState::Stopped);
+                self.scan(dropped, target);
+            }
+        }
+        if self.is_phone() {
+            self.phone_keys(ctx);
         }
 
         if ctx.wants_keyboard_input() {
@@ -1006,9 +1051,7 @@ impl App {
                 ui.menu_button(tr("Theme", "Tema"), |ui| {
                     for kind in ThemeKind::ALL {
                         if ui.selectable_label(self.theme == kind, kind.label()).clicked() {
-                            self.theme = kind;
-                            theme::apply(ui.ctx(), kind);
-                            install_fonts(ui.ctx(), kind);
+                            self.set_theme(ui.ctx(), kind);
                             ui.close_menu();
                         }
                     }
@@ -1016,6 +1059,7 @@ impl App {
                 ui.menu_button(tr("Language", "Dil"), |ui| {
                     for lang in Lang::ALL {
                         if ui.selectable_label(self.lang == lang, lang.label()).clicked() {
+                            self.lang_auto = false;
                             self.set_language(lang);
                             ui.close_menu();
                         }
@@ -1421,6 +1465,7 @@ impl App {
 
     fn rebuild_library_tree(&mut self) {
         self.lib_tree_stale = false;
+        self.phone.rev += 1;
         self.lib_tree.clear();
         // Kütüphane sanatçı/albüm/parça sırasına göre sıralı tutulur.
         for (index, track) in self.library.tracks.iter().enumerate() {
@@ -1893,13 +1938,23 @@ fn install_fonts(ctx: &egui::Context, theme: ThemeKind) {
             fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "segoeui".to_string());
         }
     }
+    // Kalın yazı için ayrı aileler (telefon görünümü kullanır).
+    let base = fonts.families[&egui::FontFamily::Proportional].clone();
+    for (family, file) in [("semibold", "seguisb.ttf"), ("bold", "segoeuib.ttf")] {
+        let mut list = base.clone();
+        if let Ok(bytes) = std::fs::read(fonts_dir.join(file)) {
+            fonts.font_data.insert(file.to_string(), egui::FontData::from_owned(bytes));
+            list.insert(0, file.to_string());
+        }
+        fonts.families.insert(egui::FontFamily::Name(family.into()), list);
+    }
     // Çince/Japonca için YaHei, Korece için Malgun; her biri belleğe
     // yüklendiğinden liste bilerek kısa tutuldu.
     for file in ["msyh.ttc", "malgun.ttf"] {
         let Ok(bytes) = std::fs::read(fonts_dir.join(file)) else { continue };
         fonts.font_data.insert(file.to_string(), egui::FontData::from_owned(bytes));
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            fonts.families.entry(family).or_default().push(file.to_string());
+        for list in fonts.families.values_mut() {
+            list.push(file.to_string());
         }
     }
     ctx.set_fonts(fonts);
@@ -1920,7 +1975,9 @@ impl eframe::App for App {
             self.step(true, true);
         }
 
-        if self.theme.is_modern() {
+        if self.is_phone() {
+            self.ui_phone(ctx);
+        } else if self.theme.is_modern() {
             self.ui_modern(ctx);
         } else {
         egui::TopBottomPanel::top("menu").show(ctx, |ui| self.ui_menu(ui));

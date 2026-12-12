@@ -4,6 +4,7 @@
 //! Sunucu bu bilgisayardaysa parçalar doğrudan diskteki dosyadan çalınır;
 //! değilse dosya önce veri klasöründeki önbelleğe indirilir.
 
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,8 +19,8 @@ use crate::net;
 pub const CACHE_DIR: &str = "server-audio";
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 const AUDIO_TIMEOUT: Duration = Duration::from_secs(600);
-/// Sunucunun çevirdiği (çözücünün tanımadığı) biçimler için bit hızı.
-const TRANSCODE_BITRATE: &str = "320000";
+/// Özgün kalite seçiliyken çevrilmesi gereken (çözücünün tanımadığı) biçimler için bit hızı.
+const TRANSCODE_KBPS: u32 = 320;
 
 /// Açık bir sunucu oturumu.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -31,6 +32,9 @@ pub struct Connection {
     /// Oturum belirteci (parola saklanmaz).
     pub token: String,
     pub device_id: String,
+    /// İndirme kalitesi (kbps); 0 özgün dosya demektir.
+    #[serde(default)]
+    pub quality: u32,
 }
 
 /// Sunucudaki bir çalma listesi; parçalar yalnızca kimlikleriyle tutulur.
@@ -39,6 +43,8 @@ pub struct ServerList {
     pub id: String,
     pub name: String,
     pub entries: Vec<ListEntry>,
+    /// Liste kapağının sürüm etiketi; kapağı yoksa boş.
+    pub image_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -75,7 +81,7 @@ pub fn normalize_url(text: &str) -> Option<String> {
     (!host.is_empty() && !host.starts_with('/')).then_some(url)
 }
 
-fn auth_header(device_id: &str, token: &str) -> String {
+pub(crate) fn auth_header(device_id: &str, token: &str) -> String {
     let token = if token.is_empty() { String::new() } else { format!(", Token=\"{token}\"") };
     format!(
         "MediaBrowser Client=\"Oxitune\", Device=\"Windows\", DeviceId=\"{device_id}\", Version=\"{}\"{token}",
@@ -120,6 +126,7 @@ pub fn sign_in(url: &str, user: &str, password: &str, device_id: &str) -> Result
         user_name: field(&value["User"]["Name"]).unwrap_or_else(|| user.trim().to_string()),
         token: field(&value["AccessToken"]).ok_or_else(bad_response)?,
         device_id: device_id.to_string(),
+        quality: 0,
     })
 }
 
@@ -170,7 +177,7 @@ impl Connection {
         )?;
         let items = value["Items"].as_array().ok_or_else(bad_response)?;
         let cache = data_dir.join(CACHE_DIR);
-        Ok(items.iter().filter_map(|item| parse_track(item, &cache)).collect())
+        Ok(items.iter().filter_map(|item| parse_track(item, &cache, self.quality)).collect())
     }
 
     /// Kullanıcının müzik listeleri, ada göre sıralı.
@@ -188,6 +195,10 @@ impl Connection {
                 id: id.to_string(),
                 name: item["Name"].as_str().unwrap_or_default().to_string(),
                 entries: parse_entries(&content),
+                image_tag: item["ImageTags"]["Primary"]
+                    .as_str()
+                    .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric()))
+                    .map(str::to_string),
             });
         }
         lists.sort_by_key(|l| oxitune_core::fold(&l.name));
@@ -247,10 +258,11 @@ impl Connection {
         std::fs::create_dir_all(dir)
             .map_err(|e| trf!("Could not create the data folder: {e}", "Veri klasörü oluşturulamadı: {e}"))?;
         let request = if remote.transcode {
+            let kbps = cached_kbps(&track.path);
             self.request("GET", &format!("/Audio/{}/stream.mp3", remote.id), AUDIO_TIMEOUT)?
                 .query("static", "false")
                 .query("audioCodec", "mp3")
-                .query("audioBitRate", TRANSCODE_BITRATE)
+                .query("audioBitRate", &(kbps * 1000).to_string())
                 .query("deviceId", &self.device_id)
         } else {
             self.request("GET", &format!("/Audio/{}/stream", remote.id), AUDIO_TIMEOUT)?.query("static", "true")
@@ -317,7 +329,14 @@ fn local_file(item: &Value, source: &Value) -> Option<PathBuf> {
     (meta.is_file() && meta.len() == size && is_supported(&path)).then_some(path)
 }
 
-fn parse_track(item: &Value, cache: &Path) -> Option<Track> {
+/// Önbellek dosyasının kalitesi adından okunur (`kimlik-96.mp3`); böylece ayar o arada
+/// değişse de dosyanın adı ile içeriği birbirini tutar.
+fn cached_kbps(path: &Path) -> u32 {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    stem.rsplit_once('-').and_then(|(_, kbps)| kbps.parse().ok()).unwrap_or(TRANSCODE_KBPS)
+}
+
+fn parse_track(item: &Value, cache: &Path, quality: u32) -> Option<Track> {
     let text = |key: &str| item[key].as_str().unwrap_or_default().trim().to_string();
     let id = item["Id"].as_str().filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))?.to_string();
     let source = &item["MediaSources"][0];
@@ -347,8 +366,13 @@ fn parse_track(item: &Value, cache: &Path) -> Option<Track> {
         .map(|(_, ext)| ext.to_ascii_lowercase())
         .or_else(|| item["Container"].as_str().map(str::to_ascii_lowercase))
         .unwrap_or_default();
-    let playable = is_supported(Path::new(&format!("x.{extension}")));
-    let cached = cache.join(format!("{id}.{}", if playable { extension.as_str() } else { "mp3" }));
+    // Düşük kalite seçildiyse sunucu mp3'e çevirir; her kalitenin dosyası ayrıdır.
+    let transcode = quality > 0 || !is_supported(Path::new(&format!("x.{extension}")));
+    let cached = cache.join(match (transcode, quality) {
+        (false, _) => format!("{id}.{extension}"),
+        (true, 0) => format!("{id}.mp3"),
+        (true, kbps) => format!("{id}-{kbps}.mp3"),
+    });
 
     Some(Track {
         path: local.unwrap_or(cached),
@@ -362,19 +386,27 @@ fn parse_track(item: &Value, cache: &Path) -> Option<Track> {
         bitrate_kbps: source["Bitrate"].as_u64().map(|b| (b / 1000) as u32),
         // Sunucudaki dosyaların etiketlerine dokunulmaz.
         tags_synced: true,
-        remote: Some(RemoteRef { id, image_id, entry: String::new(), transcode: !playable }),
+        remote: Some(RemoteRef {
+            id,
+            image_id,
+            entry: String::new(),
+            transcode,
+            album_id: text("AlbumId"),
+            album_artist: text("AlbumArtist"),
+        }),
         ..Default::default()
     })
 }
 
 /// Önbellek `limit` baytı aşarsa en uzun süredir dokunulmayan parçaları siler.
-pub fn trim_cache(data_dir: &Path, limit: u64) {
+/// `keep`: kullanıcının bilerek indirdiği, silinmeyecek dosyalar.
+pub fn trim_cache(data_dir: &Path, limit: u64, keep: &HashSet<PathBuf>) {
     let Ok(dir) = std::fs::read_dir(data_dir.join(CACHE_DIR)) else { return };
     let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = dir
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let meta = entry.metadata().ok()?;
-            meta.is_file().then(|| (meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len(), entry.path()))
+            (meta.is_file() && !keep.contains(&entry.path())).then(|| (meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len(), entry.path()))
         })
         .collect();
     let mut total: u64 = files.iter().map(|f| f.1).sum();
@@ -412,23 +444,27 @@ mod tests {
             "Path": "/srv/music/Aurora Vale/02 Afterglow.FLAC",
             "MediaSources": [{ "Size": 5, "Bitrate": 900_000 }]
         });
-        let t = parse_track(&item, Path::new("cache")).unwrap();
+        let t = parse_track(&item, Path::new("cache"), 0).unwrap();
         assert_eq!((t.title.as_str(), t.artist.as_str(), t.album.as_str()), ("Afterglow", "Aurora Vale, Kestrel", "Glass Horizons"));
         assert_eq!((t.track_no, t.year, t.duration_secs, t.bitrate_kbps), (Some(2), Some(2022), 45.0, Some(900)));
         assert_eq!(t.path, Path::new("cache").join("a1.flac"));
         let remote = t.remote.unwrap();
         assert_eq!((remote.image_id.as_deref(), remote.transcode), (Some("al"), false));
         assert!(t.tags_synced);
+
+        let low = parse_track(&item, Path::new("cache"), 128).unwrap();
+        assert_eq!(low.path, Path::new("cache").join("a1-128.mp3"));
+        assert!(low.remote.unwrap().transcode);
     }
 
     #[test]
     fn unknown_formats_are_transcoded_and_bad_ids_rejected() {
-        let t = parse_track(&json!({ "Id": "b2", "Name": "x", "Path": "/m/x.opus" }), Path::new("c")).unwrap();
+        let t = parse_track(&json!({ "Id": "b2", "Name": "x", "Path": "/m/x.opus" }), Path::new("c"), 0).unwrap();
         assert!(t.remote.unwrap().transcode);
         assert_eq!(t.path, Path::new("c").join("b2.mp3"));
         // Kimlik dosya adında kullanılır; yol karakteri taşıyamaz.
-        assert!(parse_track(&json!({ "Id": "../b2", "Name": "x" }), Path::new("c")).is_none());
-        assert!(parse_track(&json!({ "Name": "x" }), Path::new("c")).is_none());
+        assert!(parse_track(&json!({ "Id": "../b2", "Name": "x" }), Path::new("c"), 0).is_none());
+        assert!(parse_track(&json!({ "Name": "x" }), Path::new("c"), 0).is_none());
     }
 
     #[test]
@@ -436,8 +472,9 @@ mod tests {
         let file = std::env::temp_dir().join(format!("oxitune-jf-{}.mp3", std::process::id()));
         std::fs::write(&file, b"12345").unwrap();
         let item = |size: u64| json!({ "Id": "c3", "Name": "x", "Path": file.to_string_lossy(), "MediaSources": [{ "Size": size }] });
-        let same = parse_track(&item(5), Path::new("c")).unwrap();
-        let other = parse_track(&item(6), Path::new("c")).unwrap();
+        // Dosya bu bilgisayardaysa kalite ayarı onu etkilemez.
+        let same = parse_track(&item(5), Path::new("c"), 96).unwrap();
+        let other = parse_track(&item(6), Path::new("c"), 0).unwrap();
         std::fs::remove_file(&file).ok();
         assert_eq!(same.path, file);
         assert_eq!(other.path, Path::new("c").join("c3.mp3"));
@@ -454,18 +491,24 @@ mod tests {
     }
 
     #[test]
+    fn quality_is_read_from_the_cached_name() {
+        assert_eq!(cached_kbps(Path::new("onbellek/ab12-96.mp3")), 96);
+        assert_eq!(cached_kbps(Path::new("onbellek/ab12.mp3")), TRANSCODE_KBPS);
+    }
+
+    #[test]
     fn cache_is_trimmed_oldest_first() {
         let base = std::env::temp_dir().join(format!("oxitune-trim-{}", std::process::id()));
         let dir = base.join(CACHE_DIR);
         std::fs::create_dir_all(&dir).unwrap();
-        for (name, age) in [("eski.mp3", 100), ("yeni.mp3", 1)] {
+        for (name, age) in [("eski.mp3", 100), ("yeni.mp3", 1), ("saklanan.mp3", 200)] {
             let file = std::fs::File::create(dir.join(name)).unwrap();
             file.set_len(10).unwrap();
             file.set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
         }
-        trim_cache(&base, 15);
-        let left = (dir.join("eski.mp3").exists(), dir.join("yeni.mp3").exists());
+        trim_cache(&base, 15, &HashSet::from([dir.join("saklanan.mp3")]));
+        let left = ["eski.mp3", "yeni.mp3", "saklanan.mp3"].map(|name| dir.join(name).exists());
         std::fs::remove_dir_all(&base).ok();
-        assert_eq!(left, (false, true));
+        assert_eq!(left, [false, true, true]);
     }
 }

@@ -1,0 +1,128 @@
+//! Çalma sırası: ekranda görünen listenin, çalmaya başlandığı andaki kopyası.
+//! Karıştırma ve tekrar birbirinden bağımsızdır; karıştırırken her parça bir
+//! kez çalınmadan sıra başa dönmez.
+
+use crate::track::Track;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Queue {
+    pub tracks: Vec<Track>,
+    /// Çalınma sırası: `tracks` indeksleri.
+    order: Vec<usize>,
+    shuffle: bool,
+    pub repeat: Repeat,
+}
+
+impl Queue {
+    pub fn set(&mut self, tracks: Vec<Track>, start: usize, random: impl FnMut() -> u64) {
+        self.tracks = tracks;
+        self.rebuild(Some(start), random);
+    }
+
+    pub fn shuffle(&self) -> bool {
+        self.shuffle
+    }
+
+    /// Karıştırmayı açar ya da kapatır; çalan parça (`current`) değişmez.
+    pub fn set_shuffle(&mut self, on: bool, current: Option<usize>, random: impl FnMut() -> u64) {
+        self.shuffle = on;
+        self.rebuild(current, random);
+    }
+
+    fn rebuild(&mut self, current: Option<usize>, mut random: impl FnMut() -> u64) {
+        self.order = (0..self.tracks.len()).collect();
+        if !self.shuffle {
+            return;
+        }
+        for i in (1..self.order.len()).rev() {
+            self.order.swap(i, (random() % (i as u64 + 1)) as usize);
+        }
+        // Çalan parça başa alınır ki ötekilerin hepsi ondan sonra gelsin.
+        if let Some(at) = self.order.iter().position(|i| Some(*i) == current) {
+            self.order.swap(0, at);
+        }
+    }
+
+    /// `current` parçasından sonra çalınacak indeks. `auto`: parça
+    /// kendiliğinden bitti (tek parça tekrarı yalnızca o zaman geçerlidir).
+    pub fn next(&self, current: usize, auto: bool) -> Option<usize> {
+        if auto && self.repeat == Repeat::One {
+            return (current < self.tracks.len()).then_some(current);
+        }
+        let at = self.order.iter().position(|i| *i == current)?;
+        match self.order.get(at + 1) {
+            Some(next) => Some(*next),
+            None if self.repeat == Repeat::All => self.order.first().copied(),
+            None => None,
+        }
+    }
+
+    pub fn previous(&self, current: usize) -> Option<usize> {
+        let at = self.order.iter().position(|i| *i == current)?;
+        match at.checked_sub(1) {
+            Some(before) => self.order.get(before).copied(),
+            None if self.repeat == Repeat::All => self.order.last().copied(),
+            None => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(count: usize, shuffle: bool, start: usize) -> Queue {
+        let mut seed = 7u64;
+        let mut random = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed >> 33
+        };
+        let mut queue = Queue { shuffle, ..Default::default() };
+        queue.set(vec![Track::default(); count], start, &mut random);
+        queue
+    }
+
+    #[test]
+    fn plays_in_order_and_stops_at_the_end() {
+        let q = queue(3, false, 1);
+        assert_eq!((q.next(0, true), q.next(1, true), q.next(2, true)), (Some(1), Some(2), None));
+        assert_eq!((q.previous(2), q.previous(0)), (Some(1), None));
+        assert_eq!(queue(0, true, 0).next(0, true), None);
+    }
+
+    #[test]
+    fn repeat_modes() {
+        let mut q = queue(3, false, 0);
+        q.repeat = Repeat::All;
+        assert_eq!((q.next(2, true), q.previous(0)), (Some(0), Some(2)));
+        q.repeat = Repeat::One;
+        assert_eq!((q.next(1, true), q.next(1, false), q.next(2, false)), (Some(1), Some(2), None));
+    }
+
+    #[test]
+    fn shuffle_plays_every_track_once() {
+        let q = queue(50, true, 20);
+        let mut seen = vec![20];
+        while let Some(next) = q.next(*seen.last().unwrap(), true) {
+            seen.push(next);
+        }
+        assert_ne!(seen, (20..50).collect::<Vec<_>>());
+        seen.sort();
+        assert_eq!(seen, (0..50).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn turning_shuffle_off_returns_to_list_order() {
+        let mut q = queue(5, true, 2);
+        q.set_shuffle(false, Some(2), || 0);
+        assert_eq!((q.next(2, false), q.previous(2), q.shuffle()), (Some(3), Some(1), false));
+    }
+}

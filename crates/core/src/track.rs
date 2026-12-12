@@ -24,6 +24,11 @@ pub struct RemoteRef {
     /// Çözücünün tanımadığı biçim: sunucu mp3'e çevirir.
     #[serde(default)]
     pub transcode: bool,
+    /// Albümün sunucudaki kimliği ve albüm sanatçısı (boş olabilir).
+    #[serde(default)]
+    pub album_id: String,
+    #[serde(default)]
+    pub album_artist: String,
 }
 
 /// Tek bir ses dosyası ve etiketlerinden okunan bilgiler.

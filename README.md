@@ -6,7 +6,7 @@
 
 **A fast, easy-to-use music player written in Rust.**
 
-Your own files or your own [Jellyfin](https://jellyfin.org) server, a clean modern interface, synced lyrics, album art and a one-click installer.
+Your own files or your own [Jellyfin](https://jellyfin.org) server, a calm black interface, synced lyrics, album art and a one-click installer.
 
 [![Release](https://img.shields.io/github/v/release/mondieuu/oxitune?color=1d9bf0)](https://github.com/mondieuu/oxitune/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -27,6 +27,8 @@ Your own files or your own [Jellyfin](https://jellyfin.org) server, a clean mode
 No administrator rights needed. The installer adds Start menu / desktop shortcuts and an
 entry in *Settings → Apps*, so you can uninstall it like any other program.
 
+Oxitune starts in Turkish. To switch to English, click the gear and pick **English** under *Dil* (Language).
+
 > The installer is not code-signed yet, so Windows SmartScreen may show a warning the
 > first time. Choose **More info → Run anyway**. You can verify the download against
 > `SHA256SUMS.txt` on the release page.
@@ -38,40 +40,57 @@ entry in *Settings → Apps*, so you can uninstall it like any other program.
 ## Features
 
 - **Fast.** A native Rust app (egui) that starts instantly and stays responsive with large libraries; album art is decoded on a background thread.
-- **Library and playlists.** Add folders, browse by artist and album, open an album to see its tracks, or use the *All songs* tab. Multiple playlists, drag and drop, search that ignores case and diacritics.
-- **Your own Jellyfin server.** Sign in under *File → Settings* and the server's library and playlists appear next to your local music. Changes to playlists are saved on the server, so they show up on your other devices. Songs are downloaded before they play and the next one is fetched ahead.
+- **Library and playlists.** Browse by playlist, album, song or genre, and search in a way that ignores case and diacritics. Create, rename, sort and fill playlists in a few clicks.
+- **Fits any window.** Wide on a big screen, and as compact as a phone app when you make the window narrow.
+- **Your own Jellyfin server.** Sign in and the server's library and playlists appear, next to any folders you add from this PC. Changes to playlists are saved on the server, so they show up on your other devices. Songs are downloaded before they play and the next one is fetched ahead.
+- **Downloads.** Keep a playlist, album or genre on your PC, as the original files or as smaller 96, 128 or 192 kbps copies.
 - **Lots of formats.** MP3, FLAC, OGG/Vorbis, WAV, AAC/M4A and more (via Symphonia).
 - **Synced lyrics.** Reads `.lrc` files and embedded lyrics, and can fetch missing ones from [lrclib.net](https://lrclib.net).
 - **Online metadata.** Finds missing titles, artists, albums and cover art, shows an artist biography, and can write the corrected tags back to your files (both optional; files that belong to a server are never changed).
 - **10-band equalizer** and a **spectrum / waveform visualizer**.
 - **Windows integration.** Media keys, the Windows media card (volume flyout / lock screen), and Previous / Play / Next buttons on the taskbar thumbnail.
-- **Themes.** *Modern* (dark and light, with colors taken from the album art) and *Classic*.
+- **Other looks.** The default *Oxitune* look, plus *Modern* (dark and light) and *Classic* with a menu bar and panels, under *Settings → Appearance*.
 - **English and Türkçe.**
-- **Updates from GitHub.** *File → Settings → Check for updates* downloads the new installer, verifies its SHA-256 checksum and installs it.
+- **Updates from GitHub.** *Settings → Check for updates* downloads the new installer, verifies its SHA-256 checksum and installs it.
 - **Portable data.** Settings, playlists and the library are stored in `oxitune-data` next to the program.
 
 <table>
   <tr>
-    <td><img src="docs/images/now-playing.png" alt="Now playing with lyrics"></td>
+    <td><img src="docs/images/now-playing.png" alt="Now playing"></td>
+    <td><img src="docs/images/lyrics.png" alt="Synced lyrics"></td>
+  </tr>
+  <tr>
     <td><img src="docs/images/playlist.png" alt="Playlist view"></td>
+    <td><img src="docs/images/settings.png" alt="Settings"></td>
   </tr>
   <tr>
-    <td><img src="docs/images/light-theme.png" alt="Light theme"></td>
-    <td><img src="docs/images/visualizer.png" alt="Visualizer"></td>
+    <td colspan="2" align="center"><img src="docs/images/compact.png" alt="Oxitune in a narrow window" width="80%"></td>
   </tr>
+</table>
+
+The optional *Modern* look:
+
+<table>
   <tr>
-    <td colspan="2" align="center"><img src="docs/images/settings.png" alt="Settings with the Jellyfin server" width="60%"></td>
+    <td><img src="docs/images/light-theme.png" alt="Modern look, light"></td>
+    <td><img src="docs/images/visualizer.png" alt="Modern look, dark, with the visualizer"></td>
   </tr>
 </table>
 
 ## Connecting to Jellyfin
 
-1. Open *File → Settings → Music server (Jellyfin)*.
-2. Enter the address (for example `http://localhost:8096` or `https://music.example.com`), your user name and password, and press **Sign in**.
+1. Start Oxitune and enter your user name and password.
+2. If the server is not on this PC, click **Server address** and enter it (for example `https://music.example.com`).
+3. Press **Sign In**.
+
+No server? Click **Use without a server** and add a music folder from *Settings*.
 
 The password is used once and never stored. The access token Jellyfin returns is encrypted with your
-Windows account. The library is synced when Oxitune starts and every five minutes. If the server runs on the same
+Windows account. The library is synced when Oxitune starts and every two minutes. If the server runs on the same
 PC, songs are played straight from their folder and nothing is copied.
+
+*Upload a song* in the settings needs a small companion service running next to the Jellyfin server.
+That service is not part of this repository yet; everything else works with a standard Jellyfin server.
 
 ## Keyboard shortcuts
 
@@ -80,8 +99,9 @@ PC, songs are played straight from their folder and nothing is copied.
 | `Space` | Play / pause |
 | `Ctrl` + `→` / `←` | Next / previous track |
 | `Ctrl` + `↑` / `↓` | Volume up / down |
-| `Enter` | Play the selected track |
-| `Delete` | Remove the selected track from the playlist |
+| `Ctrl` + `F` | Search |
+| `Esc` | Go back |
+| `Enter` / `Delete` | Play / remove the selected track (*Modern* and *Classic* looks) |
 | Media keys | Play / pause, next, previous (also work while the window is in the background) |
 
 ## Privacy

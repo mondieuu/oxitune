@@ -1,4 +1,4 @@
-//! Arayüz temaları. "Klasik" önceki görünümü korur; "Modern" koyu/açık,
+//! Arayüz temaları. "Oxitune" (varsayılan) telefon uygulamasının tasarımıdır. "Klasik" önceki görünümü korur; "Modern" koyu/açık,
 //! sekmeli, kapak ağırlıklı yeni görünümdür. Modern temanın paleti ve düzeni,
 //! foobar2000 için Eole temasından (JStheme_common.js) esinlenmiştir.
 
@@ -7,9 +7,11 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeKind {
+    /// Telefondaki Oxitune'un görünümü: siyah zemin, kırmızı vurgu.
+    #[default]
+    Oxitune,
     /// Önceki (egui varsayılanına yakın) görünüm.
     Classic,
-    #[default]
     #[serde(alias = "EoleDark")]
     ModernDark,
     #[serde(alias = "EoleLight")]
@@ -17,10 +19,11 @@ pub enum ThemeKind {
 }
 
 impl ThemeKind {
-    pub const ALL: [ThemeKind; 3] = [ThemeKind::ModernDark, ThemeKind::ModernLight, ThemeKind::Classic];
+    pub const ALL: [ThemeKind; 4] = [ThemeKind::Oxitune, ThemeKind::ModernDark, ThemeKind::ModernLight, ThemeKind::Classic];
 
     pub fn label(self) -> &'static str {
         match self {
+            ThemeKind::Oxitune => "Oxitune",
             ThemeKind::Classic => oxitune_core::tr("Classic", "Klasik"),
             ThemeKind::ModernDark => oxitune_core::tr("Modern (dark)", "Modern (koyu)"),
             ThemeKind::ModernLight => oxitune_core::tr("Modern (light)", "Modern (açık)"),
@@ -61,7 +64,20 @@ pub fn alpha(c: Color32, a: u8) -> Color32 {
 }
 
 pub fn palette(kind: ThemeKind) -> Palette {
-    if kind == ThemeKind::ModernLight {
+    if kind == ThemeKind::Oxitune {
+        Palette {
+            dark: true,
+            bg: grey(0),
+            panel: Color32::from_rgb(0x1C, 0x1C, 0x1E),
+            text: grey(255),
+            faded: grey(150),
+            superfaded: grey(90),
+            full: grey(255),
+            selected: Color32::from_rgba_unmultiplied(0xFA, 0x2D, 0x48, 110),
+            highlight: Color32::from_rgb(0xFA, 0x2D, 0x48),
+            line: Color32::from_rgba_unmultiplied(0x54, 0x54, 0x58, 0x8C),
+        }
+    } else if kind == ThemeKind::ModernLight {
         Palette {
             dark: false,
             bg: grey(255),
@@ -173,6 +189,11 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
     w.open.bg_fill = alpha(p.text, 34);
     w.open.weak_bg_fill = alpha(p.text, 30);
     w.open.fg_stroke = Stroke::new(1.0_f32, p.full);
+    if kind == ThemeKind::Oxitune {
+        v.window_rounding = 16.0_f32.into();
+        v.menu_rounding = 10.0_f32.into();
+        v.text_cursor.stroke.color = p.highlight;
+    }
     style.visuals = v;
 
     use egui::{FontFamily::Proportional, FontId, TextStyle};
@@ -227,7 +248,7 @@ mod tests {
 
     #[test]
     fn theme_defaults_and_serde() {
-        assert_eq!(ThemeKind::default(), ThemeKind::ModernDark);
+        assert_eq!(ThemeKind::default(), ThemeKind::Oxitune);
         assert!(!ThemeKind::Classic.is_modern() && ThemeKind::ModernLight.is_modern());
         let json = serde_json::to_string(&ThemeKind::Classic).unwrap();
         assert_eq!(serde_json::from_str::<ThemeKind>(&json).unwrap(), ThemeKind::Classic);

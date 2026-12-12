@@ -24,8 +24,8 @@ fn main() -> eframe::Result<()> {
                 width: 128,
                 height: 128,
             }))
-            .with_inner_size([1180.0, 720.0])
-            .with_min_inner_size([760.0, 460.0])
+            .with_inner_size([1120.0, 780.0])
+            .with_min_inner_size([400.0, 560.0])
             .with_drag_and_drop(true),
         ..Default::default()
     };

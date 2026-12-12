@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use oxitune_core::plugin::lock;
-use oxitune_core::{find_folder_cover, read_embedded_cover, Track};
+use oxitune_core::{find_folder_cover, read_embedded_cover, Playlist, Track};
 use oxitune_plugins::jellyfin::Connection;
 use oxitune_plugins::{metadata, Lyrics, OnlineInfo};
 
@@ -25,10 +25,14 @@ pub fn set_server(connection: Option<Connection>) {
     *lock(&SERVER) = connection;
 }
 
-/// Sunucudaki parçaların kapak kimliklerini kaydeder.
-pub fn register_server_images(tracks: &[Track]) {
-    let images = tracks.iter().filter_map(|t| Some((t.path.clone(), t.remote.as_ref()?.image_id.clone()?)));
-    *lock(&SERVER_IMAGES) = images.collect();
+/// Sunucudaki parçaların ve listelerin kapak kimliklerini kaydeder.
+pub fn register_server_images(tracks: &[Track], lists: &[Playlist]) {
+    let songs = tracks.iter().filter_map(|t| Some((t.path.clone(), t.remote.as_ref()?.image_id.clone()?)));
+    let lists = lists.iter().filter_map(|p| {
+        let id = p.server_id.as_ref()?;
+        Some((crate::app::list_cover(id, p.image_tag.as_ref()?), id.clone()))
+    });
+    *lock(&SERVER_IMAGES) = songs.chain(lists).collect();
 }
 
 pub struct EnrichResult {
@@ -174,6 +178,10 @@ pub fn load_cover_bytes(data_dir: &Path, track_path: &Path) -> Option<Vec<u8>> {
 /// Kapak diskte yoksa müzik sunucusundan getirip önbelleğe yazar.
 /// Ağ beklediğinden arayüz iş parçacığından çağrılmaz.
 pub fn load_or_fetch_cover(data_dir: &Path, track_path: &Path) -> Option<Vec<u8>> {
+    // Yüklenecek şarkı için internette bulunan kapak: anahtar doğrudan adrestir.
+    if let Some(url) = track_path.to_str().filter(|p| p.starts_with("https://")) {
+        return metadata::download_artwork(url).ok();
+    }
     if let Some(bytes) = load_cover_bytes(data_dir, track_path) {
         return Some(bytes);
     }

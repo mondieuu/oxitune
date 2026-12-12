@@ -11,10 +11,13 @@ use eframe::egui::{self, Color32, TextureHandle, TextureId, Vec2};
 use crate::enrich;
 
 /// Kapak dokusunun uzun kenarı (piksel).
-const THUMB: u32 = 220;
+const THUMB: u32 = 360;
 /// Bu kadar doku aşılırsa en uzun süredir kullanılmayanlar bırakılır.
-const MAX_TEXTURES: usize = 600;
-const KEEP_TEXTURES: usize = 450;
+const MAX_TEXTURES: usize = 300;
+const KEEP_TEXTURES: usize = 220;
+/// Küçük gösterilen kapaklar kırçıllı görünmesin diye ara boylar da üretilir.
+pub const SMOOTH: egui::TextureOptions =
+    egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
 /// Kare başına en fazla bu kadar doku oluşturulur (takılmayı önler).
 const UPLOADS_PER_FRAME: usize = 6;
 
@@ -72,7 +75,7 @@ impl CoverCache {
             let state = match loaded.image {
                 Some((image, accent)) => {
                     let name = format!("cover:{}", loaded.key.display());
-                    State::Ready(ctx.load_texture(name, image, egui::TextureOptions::LINEAR), accent)
+                    State::Ready(ctx.load_texture(name, image, SMOOTH), accent)
                 }
                 None => State::Missing,
             };

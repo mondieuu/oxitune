@@ -3,6 +3,7 @@
 
 #[allow(unused_imports)]
 use oxitune_core::{tr, trf};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use oxitune_core::{Lang, Library, PlaybackOrder, Playlist, PlaylistKind};
@@ -38,10 +39,20 @@ pub struct SavedState {
     pub write_tags: bool,
     /// Açılışta GitHub'dan yeni sürüm olup olmadığını sor.
     pub auto_update_check: bool,
-    /// Arayüz teması (Klasik / Modern koyu / Modern açık).
+    /// Arayüz teması. Eski kayıtlardaki `theme` bilerek okunmaz: telefonun
+    /// tasarımına geçen sürüm, güncelleyen herkeste o tasarımla açılır.
+    #[serde(rename = "look")]
     pub theme: ThemeKind,
-    /// Arayüz dili; varsayılan İngilizce.
+    /// Arayüz dili; `lang_auto` açıkken Windows'un dilini izler.
     pub lang: Lang,
+    pub lang_auto: bool,
+    /// Sunucuya giriş yapmadan kullanım.
+    pub local_only: bool,
+    /// Sunucudan inen parçaların kalitesi (kbps); 0 özgün dosya.
+    pub quality: u32,
+    /// İndirilen listeler ve dosyaları (önbellek temizlenirken korunur).
+    pub downloads: Vec<String>,
+    pub download_files: HashSet<PathBuf>,
     /// Medya tuşlarını genel kısayol olarak yakala. Normalde gerekmez: Windows
     /// tuşları medya kartı üzerinden çalara iletir ve kartı açar. Yakalama
     /// açıkken tuş Windows'a ulaşmadığı için kart açılmaz.
@@ -69,12 +80,35 @@ impl Default for SavedState {
             write_tags: true,
             auto_update_check: true,
             theme: ThemeKind::default(),
-            lang: Lang::default(),
+            // Telefondaki gibi: ayarlardan değiştirilene dek Türkçe.
+            lang: Lang::Tr,
+            lang_auto: false,
+            local_only: false,
+            quality: 0,
+            downloads: Vec::new(),
+            download_files: HashSet::new(),
             global_media_keys: false,
             server: None,
             device_id: String::new(),
         }
     }
+}
+
+/// Windows Türkçeyse Türkçe, değilse İngilizce.
+pub fn system_lang() -> Lang {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        const TURKISH: u16 = 0x1F;
+        // SAFETY: bağımsız değişkeni olmayan, yalnızca sayı döndüren bir işlev.
+        if unsafe { GetUserDefaultUILanguage() } & 0x3FF == TURKISH {
+            return Lang::Tr;
+        }
+    }
+    Lang::En
 }
 
 /// Durum dosyası ile kapak/söz önbelleğinin tutulduğu klasör.
@@ -129,6 +163,9 @@ impl SavedState {
         }
         state.active_playlist = state.active_playlist.min(state.playlists.len() - 1);
         state.volume = state.volume.clamp(0.0, 1.0);
+        if state.lang_auto {
+            state.lang = system_lang();
+        }
         // Belirteç açılamıyorsa (klasör başka bir bilgisayardan kopyalanmış) oturum kapalı sayılır.
         state.server = state.server.take().and_then(|c| crate::secret::open(&c.token).map(|token| Connection { token, ..c }));
         if state.device_id.is_empty() {

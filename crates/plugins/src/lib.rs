@@ -5,6 +5,7 @@
 //! * [`lyrics`] — LRC ayrıştırıcı, yerel ve çevrimiçi şarkı sözü kaynağı
 //! * [`metadata`] — eksik etiketleri ve albüm kapağını çevrimiçi arar
 //! * [`jellyfin`] — kullanıcının Jellyfin sunucusundaki kitaplık ve çalma listeleri
+//! * [`upload`] — bu bilgisayardaki bir şarkıyı sunucunun kitaplığına yükler
 //! * [`update`] — GitHub sürümlerinden güncelleme denetimi ve doğrulamalı indirme
 
 pub mod biography;
@@ -15,6 +16,7 @@ pub mod metadata;
 mod net;
 pub mod spectrum;
 pub mod update;
+pub mod upload;
 
 pub use biography::Biography;
 pub use eq::{preset_label, Equalizer, EqSettings, BAND_FREQUENCIES, MAX_GAIN_DB, PRESETS};

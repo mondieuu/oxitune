@@ -1,0 +1,886 @@
+//! Oxitune görünümü: telefondaki Oxitune uygulamasının tasarımı, ekranları ve
+//! ayarları. Bu dosya durumu ve eylemleri tutar; çizim `screens`, `pages` ve
+//! `draw` modüllerindedir.
+
+pub mod draw;
+mod pages;
+mod screens;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use eframe::egui;
+use oxitune_core::{fold, tr, trf, Playlist, PlaylistKind, Repeat, Track};
+use oxitune_plugins::jellyfin::ListOp;
+
+use super::{App, PlayState};
+use crate::theme::ThemeKind;
+use draw::Slide;
+
+/// Çalma sırasının `App::playing` içindeki liste numarası.
+pub const QUEUE: usize = usize::MAX;
+/// Türü bilinmeyen parçalar; ekranda çevrilerek gösterilir.
+const OTHER: &str = "Other";
+const TOAST_SECS: f64 = 2.6;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Hash, Debug)]
+pub enum Tab {
+    #[default]
+    Playlists,
+    Albums,
+    Songs,
+    Genres,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 4] = [Tab::Playlists, Tab::Albums, Tab::Songs, Tab::Genres];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Playlists => tr("Playlists", "Listeler"),
+            Tab::Albums => tr("Albums", "Albümler"),
+            Tab::Songs => tr("Songs", "Şarkılar"),
+            Tab::Genres => tr("Genres", "Türler"),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum ListId {
+    Server(String),
+    /// Yalnızca bu bilgisayardaki liste (adıyla bulunur).
+    Local(String),
+}
+
+/// Açılabilen her şey: çalma listesi, albüm ya da tür.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum View {
+    List(ListId),
+    Album(String),
+    Genre(String),
+}
+
+impl View {
+    /// İndirilen listeleri kaydetmek için kararlı ad.
+    pub fn key(&self) -> String {
+        match self {
+            View::List(ListId::Server(id)) => format!("list:{id}"),
+            View::List(ListId::Local(name)) => format!("local:{name}"),
+            View::Album(key) => format!("album:{key}"),
+            View::Genre(name) => format!("genre:{name}"),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<View> {
+        let (kind, name) = key.split_once(':')?;
+        let name = name.to_string();
+        Some(match kind {
+            "list" => View::List(ListId::Server(name)),
+            "local" => View::List(ListId::Local(name)),
+            "album" => View::Album(name),
+            "genre" => View::Genre(name),
+            _ => return None,
+        })
+    }
+}
+
+/// Liste içindeki sıralama; yalnızca görünümü değiştirir.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Hash, Debug)]
+pub enum Sort {
+    #[default]
+    ListOrder,
+    Newest,
+    Title,
+    Artist,
+    Album,
+    Duration,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 6] = [Sort::ListOrder, Sort::Newest, Sort::Title, Sort::Artist, Sort::Album, Sort::Duration];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Sort::ListOrder => tr("Playlist order", "Liste sırası"),
+            Sort::Newest => tr("Recently added first", "Son eklenen önce"),
+            Sort::Title => tr("Title", "Şarkı adı"),
+            Sort::Artist => tr("Artist", "Sanatçı"),
+            Sort::Album => tr("Album", "Albüm"),
+            Sort::Duration => tr("Duration", "Süre"),
+        }
+    }
+}
+
+/// Izgaradaki bir kart ve açılan sayfanın başlığı.
+#[derive(Clone, Debug)]
+pub struct Card {
+    pub view: View,
+    pub title: String,
+    pub artist: String,
+    pub count: usize,
+    pub secs: f64,
+    /// Kapak anahtarları; dört taneyse yan yana gösterilir.
+    pub covers: Vec<PathBuf>,
+}
+
+/// Ad yazılan pencerenin ne için açıldığı.
+#[derive(Clone)]
+pub enum NameFor {
+    NewList { with: Option<Box<Track>> },
+    Rename(ListId),
+    Upload,
+}
+
+#[derive(Clone)]
+pub enum Confirm {
+    DeleteList(ListId, String),
+    RemoveDownload(View),
+    RemoveAllDownloads,
+}
+
+/// Üste açılan pencereler.
+#[derive(Clone)]
+pub enum Sheet {
+    Track { track: Box<Track>, from: Option<ListId> },
+    Sort,
+    Quality(View),
+    UploadList,
+    Name { purpose: NameFor, text: String },
+    Confirm(Confirm),
+}
+
+#[derive(Clone, PartialEq)]
+struct RowsKey {
+    rev: u64,
+    view: Option<View>,
+    query: String,
+    sort: Sort,
+}
+
+#[derive(Default)]
+pub struct PhoneState {
+    pub tab: Tab,
+    pub query: String,
+    /// Sunucuya giriş yapmadan, bu bilgisayardaki müzikle kullanım.
+    pub local_only: bool,
+    /// Her açılışta artar: yeniden açılan sayfa en üstten başlar.
+    visit: u32,
+    /// Açık listenin sırası; üstünde başka sayfa açılıp kapanınca yeri korunur.
+    detail_visit: u32,
+    detail: Option<View>,
+    detail_slide: Slide,
+    searching: bool,
+    detail_query: String,
+    pub sort: Sort,
+    settings: Slide,
+    adder: Slide,
+    adder_tab: Tab,
+    adder_query: String,
+    adder_pick: Option<View>,
+    /// Sunucuya eklenmekte olan parçalar.
+    pub adding: HashSet<PathBuf>,
+    now: Slide,
+    mini: Slide,
+    now_drag: f32,
+    lyrics: bool,
+    sheet: Option<Sheet>,
+    sheet_at: f64,
+    toast: Option<(String, f64)>,
+    show_server: bool,
+    pub shake_at: Option<f64>,
+    /// Kitaplık ya da listeler değiştikçe artar; önbellekler buna bakar.
+    pub rev: u64,
+    cards_rev: Option<u64>,
+    playlists: Vec<Card>,
+    albums: Vec<Card>,
+    genres: Vec<Card>,
+    rows: HashMap<&'static str, (RowsKey, Rc<Vec<Track>>)>,
+}
+
+impl PhoneState {
+    pub fn new(local_only: bool) -> Self {
+        PhoneState { local_only, ..Default::default() }
+    }
+
+    /// Çıkış yapılınca ekranlar başa döner.
+    pub fn reset(&mut self) {
+        *self = PhoneState { rev: self.rev + 1, ..Default::default() };
+    }
+}
+
+// ------------------------------------------------------------------ saf mantık
+
+/// Aranan her kelime metinde geçiyorsa `true`; boş arama hepsiyle eşleşir.
+pub fn matches(query: &str, text: &str) -> bool {
+    let query = fold(query);
+    let text = fold(text);
+    query.split_whitespace().all(|word| text.contains(word))
+}
+
+fn track_matches(query: &str, track: &Track) -> bool {
+    matches(query, &format!("{} {} {}", track.title, track.artist, track.album))
+}
+
+pub fn sort_tracks(tracks: &mut [Track], sort: Sort) {
+    match sort {
+        Sort::ListOrder => {}
+        Sort::Newest => tracks.reverse(),
+        Sort::Title => tracks.sort_by_cached_key(|t| fold(&t.title)),
+        Sort::Artist => tracks.sort_by_cached_key(|t| (fold(&t.artist), fold(&t.title))),
+        Sort::Album => tracks.sort_by_cached_key(|t| (fold(&t.album), fold(&t.title))),
+        Sort::Duration => tracks.sort_by(|a, b| a.duration_secs.total_cmp(&b.duration_secs)),
+    }
+}
+
+/// Parçanın albümünü tanıtan anahtar; albümü yoksa `None`.
+pub fn album_key(track: &Track) -> Option<String> {
+    if track.album.is_empty() {
+        return None;
+    }
+    match track.remote.as_ref().filter(|r| !r.album_id.is_empty()) {
+        Some(remote) => Some(remote.album_id.clone()),
+        None => Some(format!("{}/{}", fold(&track.artist), fold(&track.album))),
+    }
+}
+
+fn genre_of(track: &Track) -> &str {
+    if track.genre.is_empty() {
+        OTHER
+    } else {
+        &track.genre
+    }
+}
+
+fn group(tracks: &[Track], key: impl Fn(&Track) -> Option<String>) -> Vec<(String, Vec<&Track>)> {
+    let mut groups: Vec<(String, Vec<&Track>)> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for track in tracks {
+        let Some(key) = key(track) else { continue };
+        let at = *index.entry(key.clone()).or_insert_with(|| {
+            groups.push((key, Vec::new()));
+            groups.len() - 1
+        });
+        groups[at].1.push(track);
+    }
+    groups
+}
+
+fn seconds(tracks: &[&Track]) -> f64 {
+    tracks.iter().map(|t| t.duration_secs).sum()
+}
+
+pub fn album_cards(tracks: &[Track]) -> Vec<Card> {
+    let mut cards: Vec<Card> = group(tracks, album_key)
+        .into_iter()
+        .map(|(key, songs)| {
+            let first = songs[0];
+            let artist = match first.remote.as_ref().map(|r| r.album_artist.as_str()) {
+                Some(artist) if !artist.is_empty() => artist.to_string(),
+                _ => first.artist.clone(),
+            };
+            Card {
+                view: View::Album(key),
+                title: first.album.clone(),
+                artist,
+                count: songs.len(),
+                secs: seconds(&songs),
+                covers: vec![first.path.clone()],
+            }
+        })
+        .collect();
+    cards.sort_by_cached_key(|c| fold(&c.title));
+    cards
+}
+
+/// Türler: en kalabalık olan önce, türü bilinmeyenler en sonda.
+pub fn genre_cards(tracks: &[Track]) -> Vec<Card> {
+    let mut cards: Vec<Card> = group(tracks, |t| Some(genre_of(t).to_string()))
+        .into_iter()
+        .map(|(name, songs)| {
+            let mut artists = HashSet::new();
+            let covers = songs.iter().filter(|t| artists.insert(&t.artist)).take(4).map(|t| t.path.clone()).collect();
+            Card {
+                view: View::Genre(name.clone()),
+                title: name,
+                artist: String::new(),
+                count: songs.len(),
+                secs: seconds(&songs),
+                covers,
+            }
+        })
+        .collect();
+    cards.sort_by_cached_key(|c| (c.title == OTHER, std::cmp::Reverse(c.count), fold(&c.title)));
+    cards
+}
+
+pub fn songs_text(count: usize) -> String {
+    if count == 1 {
+        tr("1 song", "1 parça").to_string()
+    } else {
+        trf!("{count} songs", "{count} parça")
+    }
+}
+
+pub fn length_text(secs: f64) -> String {
+    let minutes = (secs / 60.0).round() as u64;
+    let (h, m) = (minutes / 60, minutes % 60);
+    if h > 0 {
+        trf!("{h} hr {m} min", "{h} sa {m} dk")
+    } else {
+        trf!("{m} min", "{m} dk")
+    }
+}
+
+pub fn size_text(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("{:.1} GB", bytes as f64 / 1e9)
+    } else {
+        format!("{} MB", (bytes + 500_000) / 1_000_000)
+    }
+}
+
+/// İndirme kaliteleri (kbps); 0 özgün dosyadır.
+pub const QUALITIES: [u32; 4] = [96, 128, 192, 0];
+
+pub fn quality_text(kbps: u32) -> String {
+    match kbps {
+        0 => tr("Original file", "Orijinal dosya").to_string(),
+        96 => tr("Low · 96 kbps", "Düşük · 96 kbps").to_string(),
+        128 => "Normal · 128 kbps".to_string(),
+        192 => tr("High · 192 kbps", "Yüksek · 192 kbps").to_string(),
+        other => format!("{other} kbps"),
+    }
+}
+
+impl Card {
+    /// Ekranda görünen ad ("Other" türü çevrilir).
+    pub fn shown_title(&self) -> &str {
+        if matches!(self.view, View::Genre(_)) && self.title == OTHER {
+            tr("Other", "Diğer")
+        } else {
+            &self.title
+        }
+    }
+
+    pub fn subtitle(&self) -> String {
+        if self.artist.is_empty() {
+            songs_text(self.count)
+        } else {
+            self.artist.clone()
+        }
+    }
+}
+
+impl App {
+    // ---------------------------------------------------------------- veri
+
+    /// `playing` içindeki numaranın gösterdiği parçalar (çalma sırası ya da liste).
+    pub(super) fn tracks_of(&self, playlist: usize) -> &[Track] {
+        if playlist == QUEUE {
+            return &self.queue.tracks;
+        }
+        self.playlists.get(playlist).map_or(&[], |p| &p.tracks)
+    }
+
+    pub(super) fn list_index(&self, id: &ListId) -> Option<usize> {
+        self.playlists.iter().position(|p| match id {
+            ListId::Server(id) => p.server_id.as_ref() == Some(id),
+            ListId::Local(name) => p.server_id.is_none() && p.kind == PlaylistKind::Normal && p.name == *name,
+        })
+    }
+
+    pub(super) fn view_tracks(&self, view: &View) -> Vec<Track> {
+        let pick = |keep: &dyn Fn(&Track) -> bool| self.library.tracks.iter().filter(|t| keep(t)).cloned().collect::<Vec<_>>();
+        match view {
+            View::List(id) => self.list_index(id).map(|i| self.playlists[i].tracks.clone()).unwrap_or_default(),
+            View::Album(key) => {
+                let mut tracks = pick(&|t| album_key(t).as_ref() == Some(key));
+                tracks.sort_by_cached_key(|t| (t.track_no.unwrap_or(u32::MAX), fold(&t.title)));
+                tracks
+            }
+            View::Genre(name) => {
+                let mut tracks = pick(&|t| genre_of(t) == name);
+                sort_tracks(&mut tracks, Sort::Title);
+                tracks
+            }
+        }
+    }
+
+    /// Kartları, kitaplık değiştiyse yeniden hazırlar.
+    fn phone_refresh(&mut self) {
+        if self.phone.cards_rev == Some(self.phone.rev) {
+            return;
+        }
+        self.phone.cards_rev = Some(self.phone.rev);
+        self.phone.albums = album_cards(&self.library.tracks);
+        self.phone.genres = genre_cards(&self.library.tracks);
+        self.phone.playlists = self.playlists.iter().filter_map(list_card).collect();
+        self.phone.playlists.sort_by_cached_key(|c| fold(&c.title));
+        // Açık liste başka bir cihazdan silindiyse kapat.
+        if let Some(View::List(id)) = &self.phone.detail {
+            if self.phone.detail_slide.is_open() && self.list_index(id).is_none() {
+                self.close_detail();
+            }
+        }
+    }
+
+    fn cards(&self, tab: Tab) -> &[Card] {
+        match tab {
+            Tab::Playlists => &self.phone.playlists,
+            Tab::Albums => &self.phone.albums,
+            Tab::Genres => &self.phone.genres,
+            Tab::Songs => &[],
+        }
+    }
+
+    fn card(&self, view: &View) -> Option<Card> {
+        let tab = match view {
+            View::List(_) => Tab::Playlists,
+            View::Album(_) => Tab::Albums,
+            View::Genre(_) => Tab::Genres,
+        };
+        self.cards(tab).iter().find(|c| c.view == *view).cloned()
+    }
+
+    /// Ekranda görünen (sıralanmış, süzülmüş) parçalar. `view` yoksa bütün
+    /// şarkılar. Sonuç, kitaplık ya da arama değişene kadar saklanır.
+    fn rows(&mut self, slot: &'static str, view: Option<View>, query: &str, sort: Sort) -> Rc<Vec<Track>> {
+        let key = RowsKey { rev: self.phone.rev, view, query: query.trim().to_string(), sort };
+        if let Some((old, rows)) = self.phone.rows.get(slot) {
+            if *old == key {
+                return rows.clone();
+            }
+        }
+        let mut tracks = match &key.view {
+            Some(view) => self.view_tracks(view),
+            None => self.library.tracks.clone(),
+        };
+        sort_tracks(&mut tracks, if key.view.is_none() { Sort::Title } else { sort });
+        if !key.query.is_empty() {
+            tracks.retain(|t| track_matches(&key.query, t));
+        }
+        let rows = Rc::new(tracks);
+        self.phone.rows.insert(slot, (key, rows.clone()));
+        rows
+    }
+
+    // ---------------------------------------------------------------- çalma
+
+    pub(super) fn is_phone(&self) -> bool {
+        self.theme == ThemeKind::Oxitune
+    }
+
+    /// Görünen listeyi çalma sırası yapar ve `index`ten başlatır.
+    pub(super) fn play_queue(&mut self, tracks: Vec<Track>, index: usize, shuffle: Option<bool>) {
+        if index >= tracks.len() {
+            return;
+        }
+        let mut seed = self.next_random();
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed >> 16
+        };
+        if let Some(on) = shuffle {
+            self.queue.set_shuffle(on, None, &mut random);
+        }
+        self.queue.set(tracks, index, &mut random);
+        self.play_at(QUEUE, index);
+    }
+
+    fn play_rows(&mut self, rows: &Rc<Vec<Track>>, index: usize, shuffle: Option<bool>) {
+        self.play_queue(rows.to_vec(), index, shuffle);
+    }
+
+    fn play_all(&mut self, rows: &Rc<Vec<Track>>, shuffle: bool) {
+        if rows.is_empty() {
+            return;
+        }
+        let start = if shuffle { (self.next_random() >> 16) as usize % rows.len() } else { 0 };
+        self.play_rows(rows, start, Some(shuffle));
+    }
+
+    /// Sırada ileri ya da geri gider. Geri: parçanın başındaysa öncekine, değilse başa döner.
+    pub(super) fn step_queue(&mut self, current: usize, forward: bool, auto: bool) {
+        let target = if forward {
+            self.queue.next(current, auto)
+        } else if self.position() > 3.0 {
+            None
+        } else {
+            self.queue.previous(current)
+        };
+        match target {
+            Some(index) => self.play_at(QUEUE, index),
+            None if auto => self.stop_keep_position(),
+            None if !forward => self.seek_to(0.0),
+            None => {}
+        }
+    }
+
+    pub(super) fn seek_to(&mut self, secs: f64) {
+        if self.state == PlayState::Stopped {
+            return;
+        }
+        if let Some(Err(e)) = self.engine.as_ref().map(|engine| engine.seek(secs)) {
+            self.notify(e);
+        }
+    }
+
+    fn toggle_shuffle(&mut self) {
+        let current = self.playing.filter(|(pl, _)| *pl == QUEUE).map(|(_, i)| i);
+        let on = !self.queue.shuffle();
+        let seed = self.next_random() >> 16;
+        let mut step = 0u64;
+        self.queue.set_shuffle(on, current, || {
+            step += 1;
+            (seed ^ step.wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 20
+        });
+    }
+
+    fn cycle_repeat(&mut self) {
+        self.queue.repeat = match self.queue.repeat {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        };
+    }
+
+    /// Başka bir görünümden bu görünüme geçilirken çalan liste sıraya taşınır.
+    pub(super) fn enter_phone(&mut self) {
+        self.selected = None;
+        if let Some((playlist, index)) = self.playing.filter(|(pl, _)| *pl != QUEUE) {
+            let tracks = self.tracks_of(playlist).to_vec();
+            self.queue.set(tracks, index, || 0);
+            self.playing = Some((QUEUE, index));
+        }
+    }
+
+    // ---------------------------------------------------------------- gezinme
+
+    fn open_view(&mut self, view: View) {
+        if self.phone.detail.as_ref() != Some(&view) {
+            self.phone.sort = Sort::ListOrder;
+        }
+        self.phone.visit += 1;
+        self.phone.detail_visit = self.phone.visit;
+        self.phone.detail = Some(view);
+        self.phone.searching = false;
+        self.phone.detail_query.clear();
+        self.phone.detail_slide.set(true, &self.ctx);
+    }
+
+    fn close_detail(&mut self) {
+        self.phone.adder.set(false, &self.ctx);
+        self.phone.detail_slide.set(false, &self.ctx);
+    }
+
+    fn open_sheet(&mut self, sheet: Sheet) {
+        self.phone.sheet = Some(sheet);
+        self.phone.sheet_at = self.ctx.input(|i| i.time);
+    }
+
+    fn open_adder(&mut self) {
+        self.phone.visit += 1;
+        self.phone.adder_tab = Tab::Songs;
+        self.phone.adder_query.clear();
+        self.phone.adder_pick = None;
+        self.phone.adder.set(true, &self.ctx);
+    }
+
+    /// Esc ya da farenin geri tuşu: en üstteki ekranı kapatır.
+    pub(super) fn phone_back(&mut self) {
+        let ctx = self.ctx.clone();
+        if self.phone.sheet.take().is_some() {
+        } else if self.phone.now.is_open() {
+            self.phone.now.set(false, &ctx);
+        } else if self.upload.slide.is_open() {
+            self.close_upload();
+        } else if self.phone.adder.is_open() {
+            self.phone.adder_query.clear();
+            if self.phone.adder_pick.take().is_none() {
+                self.phone.adder.set(false, &ctx);
+            }
+        } else if self.phone.settings.is_open() {
+            self.phone.settings.set(false, &ctx);
+        } else if self.phone.detail_slide.is_open() {
+            if self.phone.searching {
+                self.phone.searching = false;
+                self.phone.detail_query.clear();
+            } else {
+                self.close_detail();
+            }
+        } else {
+            self.phone.query.clear();
+        }
+    }
+
+    /// Kısa bildirim; öteki görünümlerde durum çubuğunda görünür.
+    pub(super) fn notify(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.status = text.clone();
+        self.phone.toast = Some((text, self.ctx.input(|i| i.time)));
+    }
+
+    // ---------------------------------------------------------------- listeler
+
+    /// Liste oluşturur; `with` verilirse içine o parça konur.
+    fn create_list(&mut self, name: &str, with: Option<Track>) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        if self.server.connected() {
+            let items = with.iter().filter_map(|t| t.remote.as_ref()).map(|r| r.id.clone()).collect();
+            self.server_op(ListOp::Create { name: name.to_string(), items });
+        } else {
+            let tracks = with.into_iter().collect();
+            self.playlists.push(Playlist { tracks, ..Playlist::new(name) });
+            self.phone.rev += 1;
+        }
+        self.notify(trf!("“{name}” created", "“{name}” oluşturuldu"));
+    }
+
+    fn rename_list(&mut self, id: &ListId, name: &str) {
+        let name = name.trim();
+        let Some(index) = self.list_index(id).filter(|_| !name.is_empty()) else { return };
+        self.rename_playlist(index, name);
+        if let ListId::Local(_) = id {
+            let view = View::List(ListId::Local(name.to_string()));
+            if self.phone.detail == Some(View::List(id.clone())) {
+                self.phone.visit += 1;
+        self.phone.detail_visit = self.phone.visit;
+        self.phone.detail = Some(view);
+            }
+        }
+        self.phone.rev += 1;
+        self.notify(trf!("Renamed to “{name}”", "Yeni adı: “{name}”"));
+    }
+
+    fn delete_list(&mut self, id: &ListId, name: &str) {
+        self.close_detail();
+        match (id, self.list_index(id)) {
+            (ListId::Server(id), _) => self.server_op(ListOp::Delete { id: id.clone() }),
+            (_, Some(index)) => self.delete_playlist(index),
+            _ => {}
+        }
+        self.notify(trf!("“{name}” deleted", "“{name}” silindi"));
+    }
+
+    fn add_to_list(&mut self, id: &ListId, track: &Track) {
+        let Some(index) = self.list_index(id) else { return };
+        let name = self.playlists[index].name.clone();
+        if self.playlists[index].tracks.iter().any(|t| same_song(t, track)) {
+            return self.notify(trf!("Already in “{name}”", "Zaten “{name}” listesinde"));
+        }
+        if matches!(id, ListId::Server(_)) && track.remote.is_none() {
+            return self.notify(tr(
+                "This song is only on this PC. Upload it to add it to a playlist on the server.",
+                "Bu şarkı yalnızca bu bilgisayarda. Sunucudaki listeye eklemek için önce yükle.",
+            ));
+        }
+        self.add_tracks_to(index, vec![track.clone()]);
+        self.notify(trf!("Added to “{name}”", "“{name}” listesine eklendi"));
+    }
+
+    /// "Şarkı Ekle" ekranındaki + düğmesi.
+    fn add_from_adder(&mut self, id: &ListId, track: &Track) {
+        let Some(index) = self.list_index(id) else { return };
+        if self.phone.adding.contains(&track.path) || self.playlists[index].tracks.iter().any(|t| same_song(t, track)) {
+            return;
+        }
+        if matches!(id, ListId::Server(_)) {
+            if track.remote.is_none() {
+                return self.add_to_list(id, track);
+            }
+            self.phone.adding.insert(track.path.clone());
+        }
+        self.add_tracks_to(index, vec![track.clone()]);
+    }
+
+    fn remove_from_list(&mut self, id: &ListId, track: &Track) {
+        let Some(index) = self.list_index(id) else { return };
+        let entry = track.remote.as_ref().map(|r| r.entry.clone()).unwrap_or_default();
+        let tracks = &mut self.playlists[index].tracks;
+        // Aynı şarkı listede iki kez olabilir; satır kimliği doğru olanı gösterir.
+        let row = tracks
+            .iter()
+            .position(|t| !entry.is_empty() && t.remote.as_ref().is_some_and(|r| r.entry == entry))
+            .or_else(|| tracks.iter().position(|t| t.path == track.path));
+        let Some(row) = row else { return };
+        tracks.remove(row);
+        self.phone.rev += 1;
+        if let ListId::Server(id) = id {
+            self.server_op(ListOp::Remove { id: id.clone(), entry });
+        }
+        self.notify(tr("Removed from playlist", "Listeden çıkarıldı"));
+    }
+
+    // ---------------------------------------------------------------- tuşlar
+
+    pub(super) fn phone_keys(&mut self, ctx: &egui::Context) {
+        let (escape, back, find) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.pointer.button_pressed(egui::PointerButton::Extra1),
+                i.modifiers.command && i.key_pressed(egui::Key::F),
+            )
+        });
+        if escape || back {
+            self.phone_back();
+        }
+        if find && self.phone.sheet.is_none() && !self.phone.now.is_open() {
+            let id = if self.phone.detail_slide.is_open() {
+                self.phone.searching = true;
+                "phone-detail-search"
+            } else {
+                "phone-home-search"
+            };
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new(id)));
+        }
+    }
+}
+
+/// Aynı şarkı mı? Sunucudaki parçalar kimlikleriyle karşılaştırılır.
+pub fn same_song(a: &Track, b: &Track) -> bool {
+    match (&a.remote, &b.remote) {
+        (Some(a), Some(b)) => a.id == b.id,
+        _ => a.path == b.path,
+    }
+}
+
+/// Liste kapağının önbellek anahtarı (gerçek bir dosya yolu değildir).
+pub fn list_cover(id: &str, tag: &str) -> PathBuf {
+    PathBuf::from(format!("oxitune-list/{id}-{tag}"))
+}
+
+fn list_card(playlist: &Playlist) -> Option<Card> {
+    if playlist.kind != PlaylistKind::Normal {
+        return None;
+    }
+    let default_name = matches!(playlist.name.as_str(), "Default" | "Varsayılan");
+    if playlist.server_id.is_none() && playlist.tracks.is_empty() && default_name {
+        return None; // Programın kendi açtığı boş liste.
+    }
+    let covers = match (&playlist.server_id, &playlist.image_tag) {
+        (Some(id), Some(tag)) => vec![list_cover(id, tag)],
+        _ => {
+            let mut albums = HashSet::new();
+            playlist.tracks.iter().filter(|t| albums.insert(album_key(t))).take(4).map(|t| t.path.clone()).collect()
+        }
+    };
+    Some(Card {
+        view: View::List(match &playlist.server_id {
+            Some(id) => ListId::Server(id.clone()),
+            None => ListId::Local(playlist.name.clone()),
+        }),
+        title: playlist.name.clone(),
+        artist: String::new(),
+        count: playlist.tracks.len(),
+        secs: playlist.tracks.iter().map(|t| t.duration_secs).sum(),
+        covers,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxitune_core::RemoteRef;
+
+    fn song(title: &str, artist: &str, album: &str, genre: &str, secs: f64) -> Track {
+        Track {
+            path: format!("{title}.mp3").into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            genre: genre.into(),
+            duration_secs: secs,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn search_ignores_accents_and_word_order() {
+        assert!(matches("sarki GUZEL", "Güzel Şarkı"));
+        assert!(matches("  ", "herhangi"));
+        assert!(!matches("güzel yok", "Güzel Şarkı"));
+        assert!(track_matches("manco dag", &song("Dağlar Dağlar", "Barış Manço", "", "", 1.0)));
+    }
+
+    #[test]
+    fn tracks_are_sorted_without_changing_the_list_order() {
+        let list = vec![song("Çiçek", "B", "Z", "", 3.0), song("Abc", "B", "Y", "", 1.0), song("Dede", "a", "X", "", 2.0)];
+        let titles = |sort| {
+            let mut tracks = list.clone();
+            sort_tracks(&mut tracks, sort);
+            tracks.into_iter().map(|t| t.title).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(Sort::ListOrder), ["Çiçek", "Abc", "Dede"]);
+        assert_eq!(titles(Sort::Newest), ["Dede", "Abc", "Çiçek"]);
+        assert_eq!(titles(Sort::Title), ["Abc", "Çiçek", "Dede"]);
+        assert_eq!(titles(Sort::Artist), ["Dede", "Abc", "Çiçek"]);
+        assert_eq!(titles(Sort::Duration), ["Abc", "Dede", "Çiçek"]);
+    }
+
+    #[test]
+    fn genres_put_the_unknown_last() {
+        let tracks = [
+            song("1", "a", "", "", 60.0),
+            song("2", "a", "", "", 60.0),
+            song("3", "a", "", "", 60.0),
+            song("4", "a", "", "Rock", 60.0),
+            song("5", "b", "", "Rock", 60.0),
+            song("6", "c", "", "Pop", 60.0),
+        ];
+        let cards = genre_cards(&tracks);
+        let names: Vec<_> = cards.iter().map(|c| (c.title.as_str(), c.count, c.covers.len())).collect();
+        assert_eq!(names, [("Rock", 2, 2), ("Pop", 1, 1), ("Other", 3, 1)]);
+    }
+
+    #[test]
+    fn albums_follow_the_server_id() {
+        let remote = |album_id: &str| {
+            Some(RemoteRef { album_id: album_id.into(), album_artist: "Çeşitli".into(), ..Default::default() })
+        };
+        let mut tracks = vec![song("1", "a", "Derleme", "", 1.0), song("2", "b", "Derleme", "", 1.0)];
+        assert_eq!(album_cards(&tracks).len(), 2, "yerelde sanatçı da ayırır");
+        for track in &mut tracks {
+            track.remote = remote("x");
+        }
+        let cards = album_cards(&tracks);
+        assert_eq!((cards.len(), cards[0].count, cards[0].artist.as_str()), (1, 2, "Çeşitli"));
+        assert!(album_cards(&[song("tek", "a", "", "", 1.0)]).is_empty());
+    }
+
+    #[test]
+    fn empty_default_list_is_hidden() {
+        assert!(list_card(&Playlist::new("Varsayılan")).is_none());
+        assert!(list_card(&Playlist::all_songs()).is_none());
+        assert!(list_card(&Playlist::new("Yolculuk")).is_some());
+        let server = Playlist { server_id: Some("s".into()), ..Playlist::new("Default") };
+        assert_eq!(list_card(&server).unwrap().view, View::List(ListId::Server("s".into())));
+    }
+
+    #[test]
+    fn download_keys_survive_a_round_trip() {
+        let views = [
+            View::List(ListId::Server("a1".into())),
+            View::List(ListId::Local("Yol: 2".into())),
+            View::Album("barış manço/24 ayar".into()),
+            View::Genre("Rock".into()),
+        ];
+        for view in views {
+            assert_eq!(View::from_key(&view.key()), Some(view));
+        }
+        assert_eq!(View::from_key("bozuk"), None);
+    }
+
+    #[test]
+    fn sizes_and_lengths() {
+        assert_eq!(size_text(1_499_999), "1 MB");
+        assert_eq!(size_text(2_500_000_000), "2.5 GB");
+        assert_eq!(length_text(83.0 * 60.0), "1 hr 23 min");
+        assert_eq!(length_text(16.0 * 60.0), "16 min");
+    }
+}

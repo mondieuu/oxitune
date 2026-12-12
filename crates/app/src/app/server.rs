@@ -11,13 +11,17 @@ use eframe::egui::{self, RichText};
 use oxitune_core::{tr, trf, Playlist, PlaylistKind, Track};
 use oxitune_plugins::jellyfin::{self, Connection, ListOp, ServerList};
 
+use super::phone::{self, View, QUEUE};
 use super::{App, BgMsg, PlayState};
 use crate::enrich;
+use crate::state::SavedState;
 
 /// Telefonda yapılan değişiklikler görünsün diye bu aralıkla yeniden eşitlenir.
-const SYNC_INTERVAL: Duration = Duration::from_secs(300);
+const SYNC_INTERVAL: Duration = Duration::from_secs(120);
 /// İndirilen parçaların kaplayabileceği en fazla yer.
 const CACHE_LIMIT: u64 = 3 * 1024 * 1024 * 1024;
+/// Listeler indirilirken aynı anda inen parça sayısı.
+const PARALLEL_DOWNLOADS: usize = 2;
 
 enum Job {
     SignIn { url: String, user: String, password: String, device_id: String },
@@ -40,10 +44,22 @@ pub struct ServerState {
     /// Sırada ya da sürmekte olan sunucu işi sayısı.
     busy: usize,
     last_sync: Option<Instant>,
-    form_url: String,
-    form_user: String,
-    form_password: String,
-    note: String,
+    pub(super) form_url: String,
+    pub(super) form_user: String,
+    pub(super) form_password: String,
+    pub(super) note: String,
+    /// İndirme kalitesi (kbps); 0 özgün dosya.
+    pub quality: u32,
+    /// İndirilen listeler, albümler ve türler.
+    pub(super) pinned: Vec<View>,
+    /// İnemeyen parçalar; "Tekrar dene" ile yeniden istenir.
+    failed: HashSet<PathBuf>,
+    /// Kalite değişti; dosya adları eşitlemeyle yenilenene dek indirme bekler.
+    renaming: bool,
+    cache_dir: PathBuf,
+    /// Önbellekte bulunan dosyalar ve kapladıkları yer.
+    cached: HashSet<PathBuf>,
+    pub(super) cache_bytes: u64,
     /// İnmekte olan parçalar.
     inflight: HashSet<PathBuf>,
     /// İnince çalınacak parça: (liste, satır, dosya).
@@ -54,16 +70,18 @@ pub struct ServerState {
 
 impl ServerState {
     pub fn start(
-        connection: Option<Connection>,
-        device_id: String,
+        saved: &SavedState,
         data_dir: PathBuf,
         tx: Sender<BgMsg>,
         ctx: egui::Context,
     ) -> Self {
         let (jobs, queue) = mpsc::channel::<Job>();
+        let connection = saved.server.clone().map(|c| Connection { quality: saved.quality, ..c });
+        let cache_dir = data_dir.join(jellyfin::CACHE_DIR);
+        let keep = saved.download_files.clone();
         // İşler sırayla yapılır: ard arda iki düzenleme birbirinin sonucunu ezmez.
         std::thread::spawn(move || {
-            jellyfin::trim_cache(&data_dir, CACHE_LIMIT);
+            jellyfin::trim_cache(&data_dir, CACHE_LIMIT, &keep);
             for job in queue {
                 let msg = match job {
                     Job::SignIn { url, user, password, device_id } => {
@@ -92,11 +110,18 @@ impl ServerState {
             }
         });
         enrich::set_server(connection.clone());
-        ServerState {
+        let mut state = ServerState {
             form_url: connection.as_ref().map_or_else(|| "http://localhost:8096".to_string(), |c| c.url.clone()),
             form_user: connection.as_ref().map_or_else(String::new, |c| c.user_name.clone()),
             connection,
-            device_id,
+            device_id: saved.device_id.clone(),
+            quality: saved.quality,
+            pinned: saved.downloads.iter().filter_map(|key| View::from_key(key)).collect(),
+            failed: HashSet::new(),
+            renaming: false,
+            cache_dir,
+            cached: HashSet::new(),
+            cache_bytes: 0,
             jobs,
             busy: 0,
             last_sync: None,
@@ -105,6 +130,25 @@ impl ServerState {
             inflight: HashSet::new(),
             waiting: None,
             confirm_delete: None,
+        };
+        state.scan_cache();
+        state
+    }
+
+    /// Çalınmak istenen parça iniyor mu?
+    pub(super) fn is_waiting(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    fn scan_cache(&mut self) {
+        self.cached.clear();
+        self.cache_bytes = 0;
+        let Ok(dir) = std::fs::read_dir(&self.cache_dir) else { return };
+        for entry in dir.filter_map(Result::ok) {
+            if let Ok(meta) = entry.metadata() {
+                self.cache_bytes += meta.len();
+                self.cached.insert(entry.path());
+            }
         }
     }
 
@@ -185,7 +229,8 @@ impl App {
             self.server.busy = self.server.busy.saturating_sub(1);
         }
         match msg {
-            ServerMsg::SignedIn(Ok(connection)) => {
+            ServerMsg::SignedIn(Ok(mut connection)) => {
+                connection.quality = self.server.quality;
                 self.server.note.clear();
                 self.server.form_url = connection.url.clone();
                 self.status = trf!("Signed in: {}", "Giriş yapıldı: {}", connection.user_name);
@@ -197,13 +242,18 @@ impl App {
                 }
                 self.sync_server();
             }
-            ServerMsg::SignedIn(Err(e)) => self.server.note = e,
+            ServerMsg::SignedIn(Err(e)) => self.sign_in_failed(e),
             ServerMsg::Synced { url, user_id, result } if self.server.is_current(&url, &user_id) => match result {
+                // Bu arada kalite yeniden değiştiyse sıradaki eşitleme geçerlidir.
+                Ok(_) if self.server.syncing() && self.server.renaming => {}
                 Ok((tracks, lists)) => {
                     let count = tracks.len();
                     self.merge_server_tracks(tracks);
                     self.apply_server_lists(&lists, None);
                     self.server.note.clear();
+                    self.server.renaming = false;
+                    self.server.scan_cache();
+                    self.pump_downloads();
                     if self.state == PlayState::Stopped {
                         self.status = trf!("{count} tracks on the server", "Sunucuda {count} parça var");
                     }
@@ -215,13 +265,15 @@ impl App {
             },
             ServerMsg::Edited { url, user_id, created, result } if self.server.is_current(&url, &user_id) => match result {
                 Ok(lists) => {
+                    self.phone.adding.clear();
                     if self.apply_server_lists(&lists, created.as_deref()) > 0 {
                         // Listede kitaplığın henüz bilmediği yeni parçalar var.
                         self.sync_server();
                     }
                 }
                 Err(e) => {
-                    self.status = e;
+                    self.phone.adding.clear();
+                    self.notify(e);
                     // Ekrandaki liste sunucudakinden farklı kalmasın.
                     self.sync_server();
                 }
@@ -229,6 +281,16 @@ impl App {
             ServerMsg::Synced { .. } | ServerMsg::Edited { .. } => {}
             ServerMsg::Fetched { path, result } => {
                 self.server.inflight.remove(&path);
+                match &result {
+                    Ok(()) => {
+                        self.server.cache_bytes += std::fs::metadata(&path).map_or(0, |m| m.len());
+                        self.server.cached.insert(path.clone());
+                    }
+                    Err(_) => {
+                        self.server.failed.insert(path.clone());
+                    }
+                }
+                self.pump_downloads();
                 let Some((playlist, index, _)) = self.server.waiting.take_if(|(_, _, wanted)| *wanted == path) else {
                     return;
                 };
@@ -236,7 +298,7 @@ impl App {
                     Ok(()) => {
                         self.covers.invalidate(&path);
                         // İndirme sürerken liste değişmiş olabilir; satırı yeniden bul.
-                        let tracks = self.playlists.get(playlist).map_or(&[][..], |p| &p.tracks);
+                        let tracks = self.tracks_of(playlist);
                         let index = match tracks.get(index).filter(|t| t.path == path) {
                             Some(_) => Some(index),
                             None => tracks.iter().position(|t| t.path == path),
@@ -245,10 +307,30 @@ impl App {
                             self.play_at(playlist, index);
                         }
                     }
-                    Err(e) => self.status = e,
+                    Err(e) => self.notify(e),
                 }
             }
         }
+    }
+
+    fn sign_in_failed(&mut self, message: String) {
+        self.server.note = message;
+        self.phone.shake_at = Some(self.ctx.input(|i| i.time));
+    }
+
+    /// Formdaki bilgilerle giriş yapar; parola yalnızca bu istekte kullanılır.
+    pub(super) fn submit_sign_in(&mut self) {
+        if self.server.form_user.trim().is_empty() || self.server.form_password.is_empty() {
+            return self.sign_in_failed(tr("Enter your username and password.", "Kullanıcı adı ve parolanı gir.").into());
+        }
+        self.server.note.clear();
+        let job = Job::SignIn {
+            url: self.server.form_url.clone(),
+            user: self.server.form_user.clone(),
+            password: std::mem::take(&mut self.server.form_password),
+            device_id: self.server.device_id.clone(),
+        };
+        self.server.send(job);
     }
 
     /// Kitaplığın sunucudan gelen bölümünü yeniler; yerel klasörlere dokunmaz.
@@ -262,7 +344,6 @@ impl App {
         let paths: HashSet<&PathBuf> = tracks.iter().map(|t| &t.path).collect();
         self.library.tracks.retain(|t| t.remote.is_none() && !paths.contains(&t.path));
         self.library.merge(tracks);
-        enrich::register_server_images(&self.library.tracks);
         self.covers.forget_missing();
         self.lib_tree_stale = true;
     }
@@ -315,8 +396,11 @@ impl App {
                 }
             }
             self.playlists[index].name = list.name.clone();
+            self.playlists[index].image_tag = list.image_tag.clone();
             self.playlists[index].tracks = tracks;
         }
+        enrich::register_server_images(&self.library.tracks, &self.playlists);
+        self.phone.rev += 1;
         if let Some(index) = activate.and_then(|id| self.playlists.iter().position(|p| p.server_id.as_deref() == Some(id))) {
             self.active = index;
             self.selected = None;
@@ -324,8 +408,18 @@ impl App {
         missing
     }
 
-    fn sign_out_server(&mut self) {
+    pub(super) fn sign_out_server(&mut self) {
         let Some(connection) = self.server.connection.take() else { return };
+        if self.playing.is_some_and(|(pl, _)| pl == QUEUE) {
+            self.stop();
+            self.playing = None;
+            self.now_playing = None;
+            self.queue.tracks.clear();
+        }
+        self.phone.reset();
+        self.reset_upload();
+        self.server.pinned.clear();
+        self.server.failed.clear();
         let _ = self.server.jobs.send(Job::SignOut(connection));
         enrich::set_server(None);
         self.server.waiting = None;
@@ -365,6 +459,10 @@ impl App {
         }
         self.stop_keep_position();
         self.playing = Some((playlist, index));
+        // Beklenen parça hemen görünsün; çalma inince başlar.
+        self.load_cover(&track.path);
+        self.lyrics = None;
+        self.now_playing = Some(track.clone());
         self.status = trf!("Loading: {}", "Yükleniyor: {}", track.title);
         self.server.waiting = Some((playlist, index, track.path.clone()));
         true
@@ -373,6 +471,13 @@ impl App {
     /// Sıradaki parçayı önceden indirir ki araya boşluk girmesin.
     pub(super) fn prefetch_next(&mut self) {
         let Some((playlist, index)) = self.playing else { return };
+        if playlist == QUEUE {
+            let next = self.queue.next(index, true).and_then(|i| self.queue.tracks.get(i)).cloned();
+            if let Some(track) = next.filter(|t| t.remote.is_some() && !t.path.is_file()) {
+                self.fetch(&track);
+            }
+            return;
+        }
         if self.order == oxitune_core::PlaybackOrder::Shuffle {
             return; // Sıradaki parça önceden bilinmez.
         }
@@ -404,6 +509,121 @@ impl App {
             ctx.request_repaint();
         });
         true
+    }
+
+    // ---- indirilen listeler ---------------------------------------------------
+
+    /// Parçanın dosyası bu bilgisayarda değil, indirilip saklanıyor mu?
+    fn is_cacheable(&self, track: &Track) -> bool {
+        track.remote.is_some() && track.path.starts_with(&self.server.cache_dir)
+    }
+
+    pub(super) fn is_downloaded(&self, track: &Track) -> bool {
+        track.remote.is_some() && self.server.cached.contains(&track.path)
+    }
+
+    /// (inmiş, toplam); bu bilgisayarda zaten bulunan dosyalar sayılmaz.
+    pub(super) fn download_count(&self, tracks: &[Track]) -> (usize, usize) {
+        let paths: HashSet<&PathBuf> = tracks.iter().filter(|t| self.is_cacheable(t)).map(|t| &t.path).collect();
+        (paths.iter().filter(|p| self.server.cached.contains(**p)).count(), paths.len())
+    }
+
+    pub(super) fn is_pinned(&self, view: &View) -> bool {
+        self.server.pinned.contains(view)
+    }
+
+    /// Liste adının altındaki durum satırı; `true`: tıklayınca yeniden denenir.
+    pub(super) fn download_status(&self, view: &View, tracks: &[Track]) -> Option<(String, bool)> {
+        let (done, total) = self.download_count(tracks);
+        if total == 0 || !self.is_pinned(view) {
+            return None;
+        }
+        if done >= total {
+            let quality = phone::quality_text(self.server.quality);
+            return Some((format!("{} · {quality}", tr("Downloaded", "İndirildi")), false));
+        }
+        let failed: HashSet<&PathBuf> = tracks.iter().map(|t| &t.path).filter(|p| self.server.failed.contains(*p)).collect();
+        if done + failed.len() >= total {
+            let count = failed.len();
+            return Some((trf!("{count} songs failed · Try again", "{count} şarkı indirilemedi · Tekrar dene"), true));
+        }
+        Some((trf!("Downloading · {done} / {total}", "İndiriliyor · {done} / {total}"), false))
+    }
+
+    pub(super) fn pin_download(&mut self, view: &View) {
+        if !self.is_pinned(view) {
+            self.server.pinned.push(view.clone());
+            self.save_state().ok();
+        }
+        self.retry_downloads();
+    }
+
+    pub(super) fn retry_downloads(&mut self) {
+        self.server.failed.clear();
+        self.pump_downloads();
+    }
+
+    /// İndirilen listelerden inmemiş parçaları sırayla indirir.
+    fn pump_downloads(&mut self) {
+        if !self.server.connected() || self.server.renaming {
+            return;
+        }
+        for view in self.server.pinned.clone() {
+            for track in self.view_tracks(&view) {
+                if self.server.inflight.len() >= PARALLEL_DOWNLOADS {
+                    return;
+                }
+                let known = self.server.cached.contains(&track.path) || self.server.failed.contains(&track.path);
+                if !known && self.is_cacheable(&track) {
+                    self.fetch(&track);
+                }
+            }
+        }
+    }
+
+    /// İndirilen listelerin dosyaları; önbellek temizlenirken bunlara dokunulmaz.
+    pub(super) fn pinned_files(&self) -> HashSet<PathBuf> {
+        let tracks = self.server.pinned.iter().flat_map(|view| self.view_tracks(view));
+        tracks.filter(|t| self.is_cacheable(t)).map(|t| t.path).collect()
+    }
+
+    pub(super) fn unpin_download(&mut self, view: &View) {
+        self.server.pinned.retain(|v| v != view);
+        self.save_state().ok();
+        let keep = self.pinned_files();
+        let files = self.view_tracks(view).into_iter().filter(|t| self.is_cacheable(t)).map(|t| t.path);
+        self.remove_cached(files.filter(|p| !keep.contains(p)).collect());
+    }
+
+    pub(super) fn remove_all_downloads(&mut self) {
+        self.server.pinned.clear();
+        self.remove_cached(self.server.cached.iter().cloned().collect());
+    }
+
+    /// Yalnızca programın kendi önbelleğindeki dosyaları siler; çalan parça kalır.
+    fn remove_cached(&mut self, files: Vec<PathBuf>) {
+        let playing = self.now_playing.as_ref().map(|t| t.path.clone());
+        for file in files {
+            if file.starts_with(&self.server.cache_dir) && Some(&file) != playing.as_ref() {
+                std::fs::remove_file(file).ok();
+            }
+        }
+        self.server.scan_cache();
+    }
+
+    /// Kaliteyi değiştirir; sunucudan gelecek dosyaların adları yeniden belirlenir.
+    pub(super) fn set_quality(&mut self, kbps: u32) {
+        if self.server.quality == kbps {
+            return;
+        }
+        self.server.quality = kbps;
+        if let Some(connection) = self.server.connection.as_mut() {
+            connection.quality = kbps;
+            self.server.renaming = true;
+            // Parçaların yeni dosya yolları eşitlemeyle gelir.
+            self.sync_server();
+        }
+        self.save_state().ok();
     }
 
     // ---- listeler -----------------------------------------------------------
@@ -439,6 +659,7 @@ impl App {
         let Some(id) = target.server_id.clone() else {
             let count = tracks.len();
             target.tracks.extend(tracks);
+            self.phone.rev += 1;
             self.status = trf!("Added {count} tracks to {name}", "{count} parça eklendi: {name}");
             return;
         };
@@ -555,14 +776,7 @@ impl App {
                 }
             });
             if submit {
-                self.server.note.clear();
-                let job = Job::SignIn {
-                    url: self.server.form_url.clone(),
-                    user: self.server.form_user.clone(),
-                    password: std::mem::take(&mut self.server.form_password),
-                    device_id: self.server.device_id.clone(),
-                };
-                self.server.send(job);
+                self.submit_sign_in();
             }
         }
         if !self.server.note.is_empty() {
@@ -606,6 +820,7 @@ mod tests {
         let list = ServerList {
             id: "l".into(),
             name: "Liste".into(),
+            image_tag: None,
             // Aynı parça iki kez eklenebilir; satır kimlikleri farklıdır.
             entries: vec![entry("a", "e1"), entry("yeni", "e2"), entry("a", "e3")],
         };
