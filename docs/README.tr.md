@@ -6,7 +6,7 @@
 
 **Rust ile yazılmış, hızlı ve kullanımı kolay bir müzik çalar.**
 
-Anında tepki, sade ve modern arayüz, senkron şarkı sözleri, albüm kapakları ve tek tıkla kurulum.
+Kendi dosyalarınız ya da kendi [Jellyfin](https://jellyfin.org) sunucunuz, sade ve modern arayüz, senkron şarkı sözleri, albüm kapakları ve tek tıkla kurulum.
 
 [**İndir**](https://github.com/mondieuu/oxitune/releases/latest) · [English](../README.md)
 
@@ -30,15 +30,25 @@ Yönetici izni gerekmez. Kurucu Başlat menüsü ve masaüstü kısayolları ekl
 
 - **Hızlı.** Büyük kütüphanelerde bile akıcı kalan yerel Rust uygulaması; kapaklar arka planda çözülür.
 - **Kütüphane ve çalma listeleri.** Klasör ekleyin, sanatçı ve albüme göre gezin, albüme tıklayıp şarkılarını görün ya da *Tüm şarkılar* sekmesini kullanın. Büyük/küçük harf ve Türkçe karakterlerden bağımsız arama.
+- **Kendi Jellyfin sunucunuz.** *Dosya → Ayarlar*'dan giriş yapın; sunucudaki kütüphane ve çalma listeleri yerel müziğinizin yanında görünür. Listelerde yaptığınız değişiklikler sunucuya kaydedilir, diğer cihazlarınızda da görünür. Şarkılar çalınmadan önce indirilir, sıradaki önceden hazırlanır.
 - **Çok sayıda biçim.** MP3, FLAC, OGG, WAV, AAC/M4A ve daha fazlası.
 - **Senkron şarkı sözleri.** `.lrc` dosyaları ve gömülü sözler okunur; eksik olanlar [lrclib.net](https://lrclib.net)'ten bulunabilir.
-- **İnternetten künye.** Eksik başlık, sanatçı, albüm ve kapak bulunur, sanatçı biyografisi gösterilir; düzeltilen etiketler dosyalara yazılabilir (ikisi de isteğe bağlı).
+- **İnternetten künye.** Eksik başlık, sanatçı, albüm ve kapak bulunur, sanatçı biyografisi gösterilir; düzeltilen etiketler dosyalara yazılabilir (ikisi de isteğe bağlı; sunucuya ait dosyalar hiç değiştirilmez).
 - **10 bantlı ekolayzır** ve **spektrum / dalga formu görselleştirici**.
 - **Windows entegrasyonu.** Medya tuşları, Windows medya kartı ve görev çubuğu önizlemesinde Önceki / Oynat / Sonraki düğmeleri.
 - **Temalar.** *Modern* (koyu ve açık; renkler albüm kapağından alınır) ve *Klasik*.
 - **Türkçe ve English.**
 - **Güncellemeler GitHub'dan.** *Dosya → Ayarlar → Güncellemeleri denetle* yeni kurucuyu indirir, SHA-256 sağlama toplamını doğrular ve kurar.
 - **Taşınabilir veri.** Ayarlar, listeler ve kütüphane program yanındaki `oxitune-data` klasöründe durur.
+
+## Jellyfin'e bağlanma
+
+1. *Dosya → Ayarlar → Müzik sunucusu (Jellyfin)* bölümünü açın.
+2. Adresi (örneğin `http://localhost:8096`), kullanıcı adınızı ve parolanızı yazıp **Giriş yap**'a basın.
+
+Parola bir kez kullanılır, saklanmaz. Jellyfin'in verdiği erişim anahtarı Windows hesabınızla şifrelenir.
+Kütüphane açılışta ve beş dakikada bir eşitlenir. Sunucu aynı bilgisayardaysa şarkılar doğrudan klasöründen
+çalınır, kopyalanmaz.
 
 ## Klavye kısayolları
 
@@ -54,7 +64,7 @@ Yönetici izni gerekmez. Kurucu Başlat menüsü ve masaüstü kısayolları ekl
 ## Gizlilik
 
 Oxitune yalnızca siz izin verdiğinizde internete bağlanır: şarkı sözleri (lrclib.net), künye ve kapaklar
-(iTunes Search API), biyografiler (Wikipedia) ve güncelleme denetimi (GitHub). Çevrim içi aramalar
+(iTunes Search API), biyografiler (Wikipedia) ve güncelleme denetimi (GitHub). Bir Jellyfin sunucusuna giriş yaparsanız o sunucuyla da konuşur. Çevrim içi aramalar
 *Ayarlar*'dan kapatılabilir; müzik dosyalarınız bilgisayarınızdan çıkmaz.
 
 ## Kaynaktan derleme

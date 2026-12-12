@@ -1,0 +1,471 @@
+//! Jellyfin eklentisi: kullanıcının kendi müzik sunucusundaki kitaplığı ve
+//! çalma listelerini getirir, listelerde yapılan değişiklikleri sunucuya yazar.
+//!
+//! Sunucu bu bilgisayardaysa parçalar doğrudan diskteki dosyadan çalınır;
+//! değilse dosya önce veri klasöründeki önbelleğe indirilir.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use oxitune_core::{is_supported, tr, trf, RemoteRef, Track};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::net;
+
+/// İndirilen parçaların tutulduğu klasör (veri klasörünün içinde).
+pub const CACHE_DIR: &str = "server-audio";
+const API_TIMEOUT: Duration = Duration::from_secs(30);
+const AUDIO_TIMEOUT: Duration = Duration::from_secs(600);
+/// Sunucunun çevirdiği (çözücünün tanımadığı) biçimler için bit hızı.
+const TRANSCODE_BITRATE: &str = "320000";
+
+/// Açık bir sunucu oturumu.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Connection {
+    /// Sondaki `/` atılmış adres, ör. `http://localhost:8096`.
+    pub url: String,
+    pub user_id: String,
+    pub user_name: String,
+    /// Oturum belirteci (parola saklanmaz).
+    pub token: String,
+    pub device_id: String,
+}
+
+/// Sunucudaki bir çalma listesi; parçalar yalnızca kimlikleriyle tutulur.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerList {
+    pub id: String,
+    pub name: String,
+    pub entries: Vec<ListEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListEntry {
+    pub item: String,
+    /// Listedeki satırın kimliği; satırı çıkarmak için gerekir.
+    pub entry: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListOp {
+    Create { name: String, items: Vec<String> },
+    Rename { id: String, name: String },
+    Add { id: String, items: Vec<String> },
+    Remove { id: String, entry: String },
+    Delete { id: String },
+}
+
+/// Kullanıcının yazdığı adresi düzeltir: şema yoksa `http://` eklenir.
+pub fn normalize_url(text: &str) -> Option<String> {
+    let text = text.trim().trim_end_matches('/');
+    if text.is_empty() || text.ends_with(':') || text.contains(char::is_whitespace) {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let url = if lower.starts_with("http://") || lower.starts_with("https://") {
+        text.to_string()
+    } else if text.contains("://") {
+        return None;
+    } else {
+        format!("http://{text}")
+    };
+    let host = url.split("://").nth(1)?;
+    (!host.is_empty() && !host.starts_with('/')).then_some(url)
+}
+
+fn auth_header(device_id: &str, token: &str) -> String {
+    let token = if token.is_empty() { String::new() } else { format!(", Token=\"{token}\"") };
+    format!(
+        "MediaBrowser Client=\"Oxitune\", Device=\"Windows\", DeviceId=\"{device_id}\", Version=\"{}\"{token}",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn describe(error: ureq::Error) -> String {
+    match error {
+        ureq::Error::Status(401, _) => tr("The session has expired; sign in again", "Oturum sona ermiş; yeniden giriş yapın").into(),
+        ureq::Error::Status(403, _) => tr("Your account is not allowed to do this", "Hesabınızın buna izni yok").into(),
+        ureq::Error::Status(404, _) => tr("Not found on the server", "Sunucuda bulunamadı").into(),
+        ureq::Error::Status(code, _) => trf!("Server error ({})", "Sunucu hatası ({})", code),
+        ureq::Error::Transport(_) => tr("Could not reach the server", "Sunucuya ulaşılamadı").into(),
+    }
+}
+
+fn bad_response() -> String {
+    tr("Unexpected response from the server", "Sunucudan beklenmeyen yanıt").into()
+}
+
+/// Kullanıcı adı ve parolayla oturum açar. Parola yalnızca bu istekte kullanılır.
+pub fn sign_in(url: &str, user: &str, password: &str, device_id: &str) -> Result<Connection, String> {
+    let url = normalize_url(url).ok_or(tr("The server address is not valid", "Sunucu adresi geçersiz"))?;
+    let body = json!({ "Username": user.trim(), "Pw": password }).to_string();
+    let response = net::shared_agent()?
+        .post(&format!("{url}/Users/AuthenticateByName"))
+        .timeout(API_TIMEOUT)
+        .set("Authorization", &auth_header(device_id, ""))
+        .set("Content-Type", "application/json")
+        .send_string(&body)
+        .map_err(|e| match e {
+            ureq::Error::Status(401, _) => tr("Wrong user name or password", "Kullanıcı adı ya da parola yanlış").to_string(),
+            other => describe(other),
+        })?;
+    let text = response.into_string().map_err(|_| bad_response())?;
+    let value: Value = serde_json::from_str(&text).map_err(|_| bad_response())?;
+    let field = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    Ok(Connection {
+        url,
+        user_id: field(&value["User"]["Id"]).ok_or_else(bad_response)?,
+        user_name: field(&value["User"]["Name"]).unwrap_or_else(|| user.trim().to_string()),
+        token: field(&value["AccessToken"]).ok_or_else(bad_response)?,
+        device_id: device_id.to_string(),
+    })
+}
+
+impl Connection {
+    fn request(&self, method: &str, path: &str, timeout: Duration) -> Result<ureq::Request, String> {
+        Ok(net::shared_agent()?
+            .request(method, &format!("{}{path}", self.url))
+            .timeout(timeout)
+            .set("Authorization", &auth_header(&self.device_id, &self.token)))
+    }
+
+    fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, String> {
+        let mut request = self.request("GET", path, API_TIMEOUT)?;
+        for (key, value) in query {
+            request = request.query(key, value);
+        }
+        let response = request.call().map_err(describe)?;
+        // `into_string` 10 MB ile sınırlıdır; büyük kitaplıkların yanıtı bunu aşabilir.
+        // Sonuna kadar okunmalı ki bağlantı yeniden kullanılabilsin.
+        let mut body = Vec::new();
+        response.into_reader().read_to_end(&mut body).map_err(|_| bad_response())?;
+        serde_json::from_slice(&body).map_err(|_| bad_response())
+    }
+
+    fn post(&self, path: &str, query: &[(&str, &str)], body: &Value) -> Result<String, String> {
+        let mut request = self.request("POST", path, API_TIMEOUT)?.set("Content-Type", "application/json");
+        for (key, value) in query {
+            request = request.query(key, value);
+        }
+        request.send_string(&body.to_string()).map_err(describe)?.into_string().map_err(|_| bad_response())
+    }
+
+    /// Sunucudaki oturumu kapatır (belirteç geçersiz olur).
+    pub fn sign_out(&self) -> Result<(), String> {
+        self.post("/Sessions/Logout", &[], &json!({})).map(|_| ())
+    }
+
+    /// Kitaplıktaki bütün parçalar. `data_dir`: indirilen dosyaların yeri.
+    pub fn tracks(&self, data_dir: &Path) -> Result<Vec<Track>, String> {
+        let value = self.get(
+            "/Items",
+            &[
+                ("userId", self.user_id.as_str()),
+                ("includeItemTypes", "Audio"),
+                ("recursive", "true"),
+                ("fields", "Genres,Path,MediaSources"),
+            ],
+        )?;
+        let items = value["Items"].as_array().ok_or_else(bad_response)?;
+        let cache = data_dir.join(CACHE_DIR);
+        Ok(items.iter().filter_map(|item| parse_track(item, &cache)).collect())
+    }
+
+    /// Kullanıcının müzik listeleri, ada göre sıralı.
+    pub fn playlists(&self) -> Result<Vec<ServerList>, String> {
+        let user = ("userId", self.user_id.as_str());
+        let value = self.get(
+            "/Items",
+            &[user, ("includeItemTypes", "Playlist"), ("mediaTypes", "Audio"), ("recursive", "true")],
+        )?;
+        let mut lists = Vec::new();
+        for item in value["Items"].as_array().ok_or_else(bad_response)? {
+            let Some(id) = item["Id"].as_str() else { continue };
+            let content = self.get(&format!("/Playlists/{id}/Items"), &[user])?;
+            lists.push(ServerList {
+                id: id.to_string(),
+                name: item["Name"].as_str().unwrap_or_default().to_string(),
+                entries: parse_entries(&content),
+            });
+        }
+        lists.sort_by_key(|l| oxitune_core::fold(&l.name));
+        Ok(lists)
+    }
+
+    /// Listede bir değişiklik yapar; yeni liste oluşturulduysa kimliğini döndürür.
+    pub fn apply(&self, op: &ListOp) -> Result<Option<String>, String> {
+        match op {
+            ListOp::Create { name, items } => {
+                // Jellyfin listeyi adıyla bir klasörde tutar ve noktayla başlayanları
+                // taramada siler; böyle adlarda liste sonradan adlandırılır.
+                let hidden = name.starts_with('.');
+                let safe = if hidden { format!("Playlist {name}") } else { name.clone() };
+                let body = json!({ "Name": safe, "UserId": self.user_id, "MediaType": "Audio", "Ids": items });
+                let text = self.post("/Playlists", &[], &body)?;
+                let value: Value = serde_json::from_str(&text).map_err(|_| bad_response())?;
+                let id = value["Id"].as_str().ok_or_else(bad_response)?.to_string();
+                if hidden {
+                    self.post(&format!("/Playlists/{id}"), &[], &json!({ "Name": name }))?;
+                }
+                Ok(Some(id))
+            }
+            ListOp::Rename { id, name } => {
+                self.post(&format!("/Playlists/{id}"), &[], &json!({ "Name": name })).map(|_| None)
+            }
+            ListOp::Add { id, items } => {
+                // Adres satırı çok uzamasın diye parçalar kümeler hâlinde eklenir.
+                for chunk in items.chunks(100) {
+                    let ids = chunk.join(",");
+                    self.post(
+                        &format!("/Playlists/{id}/Items"),
+                        &[("ids", ids.as_str()), ("userId", self.user_id.as_str())],
+                        &json!({}),
+                    )?;
+                }
+                Ok(None)
+            }
+            ListOp::Remove { id, entry } => self
+                .request("DELETE", &format!("/Playlists/{id}/Items"), API_TIMEOUT)?
+                .query("entryIds", entry)
+                .call()
+                .map(|_| None)
+                .map_err(describe),
+            ListOp::Delete { id } => self
+                .request("DELETE", &format!("/Items/{id}"), API_TIMEOUT)?
+                .call()
+                .map(|_| None)
+                .map_err(describe),
+        }
+    }
+
+    /// Parçanın dosyasını önbelleğe indirir. Yarım kalan dosya bırakmaz.
+    pub fn download(&self, track: &Track) -> Result<(), String> {
+        let remote = track.remote.as_ref().ok_or_else(bad_response)?;
+        let dir = track.path.parent().ok_or_else(bad_response)?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| trf!("Could not create the data folder: {e}", "Veri klasörü oluşturulamadı: {e}"))?;
+        let request = if remote.transcode {
+            self.request("GET", &format!("/Audio/{}/stream.mp3", remote.id), AUDIO_TIMEOUT)?
+                .query("static", "false")
+                .query("audioCodec", "mp3")
+                .query("audioBitRate", TRANSCODE_BITRATE)
+                .query("deviceId", &self.device_id)
+        } else {
+            self.request("GET", &format!("/Audio/{}/stream", remote.id), AUDIO_TIMEOUT)?.query("static", "true")
+        };
+        let response = request.call().map_err(describe)?;
+        let expected: Option<u64> = response.header("Content-Length").and_then(|v| v.parse().ok());
+
+        let part = track.path.with_extension("part");
+        let interrupted = |e: std::io::Error| trf!("The download was interrupted: {e}", "İndirme yarıda kesildi: {e}");
+        let result = (|| {
+            let mut file = std::fs::File::create(&part).map_err(interrupted)?;
+            let written = std::io::copy(&mut response.into_reader(), &mut file).map_err(interrupted)?;
+            drop(file);
+            if written == 0 || expected.is_some_and(|len| len != written) {
+                return Err(tr("The download is incomplete", "İndirme eksik kaldı").to_string());
+            }
+            std::fs::rename(&part, &track.path).map_err(interrupted)
+        })();
+        if result.is_err() {
+            std::fs::remove_file(&part).ok();
+        }
+        result
+    }
+
+    /// Kapak resmini indirir; öğenin kapağı yoksa `Ok(None)`.
+    pub fn cover(&self, image_id: &str) -> Result<Option<Vec<u8>>, String> {
+        let request = self
+            .request("GET", &format!("/Items/{image_id}/Images/Primary"), API_TIMEOUT)?
+            .query("maxHeight", "600")
+            .query("quality", "90")
+            .query("format", "Jpg");
+        match request.call() {
+            Ok(response) => {
+                let mut data = Vec::new();
+                response.into_reader().take(20 * 1024 * 1024).read_to_end(&mut data).map_err(|_| bad_response())?;
+                Ok((!data.is_empty()).then_some(data))
+            }
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(e) => Err(describe(e)),
+        }
+    }
+}
+
+fn parse_entries(value: &Value) -> Vec<ListEntry> {
+    let Some(items) = value["Items"].as_array() else { return Vec::new() };
+    items
+        .iter()
+        .filter(|item| item["Type"].as_str() == Some("Audio"))
+        .filter_map(|item| {
+            Some(ListEntry {
+                item: item["Id"].as_str()?.to_string(),
+                entry: item["PlaylistItemId"].as_str().unwrap_or_default().to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Sunucunun bildirdiği dosya bu bilgisayarda mı? Başka bir bilgisayarda aynı
+/// yolda duran farklı bir dosyayla karışmasın diye boyut da karşılaştırılır.
+fn local_file(item: &Value, source: &Value) -> Option<PathBuf> {
+    let path = PathBuf::from(item["Path"].as_str()?);
+    let size = source["Size"].as_u64()?;
+    let meta = std::fs::metadata(&path).ok()?;
+    (meta.is_file() && meta.len() == size && is_supported(&path)).then_some(path)
+}
+
+fn parse_track(item: &Value, cache: &Path) -> Option<Track> {
+    let text = |key: &str| item[key].as_str().unwrap_or_default().trim().to_string();
+    let id = item["Id"].as_str().filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))?.to_string();
+    let source = &item["MediaSources"][0];
+
+    let artists: Vec<&str> = item["Artists"]
+        .as_array()
+        .map(|list| list.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    let artist = if artists.is_empty() { text("AlbumArtist") } else { artists.join(", ") };
+
+    // Kapak: parçanın kendi resmi, yoksa albümünki.
+    let own_image = item["ImageTags"]["Primary"].as_str().is_some_and(|t| !t.is_empty());
+    let album_image = item["AlbumPrimaryImageTag"].as_str().is_some_and(|t| !t.is_empty());
+    let image_id = if own_image {
+        Some(id.clone())
+    } else if album_image {
+        item["AlbumId"].as_str().map(str::to_string)
+    } else {
+        None
+    };
+
+    let local = local_file(item, source);
+    let extension = item["Path"]
+        .as_str()
+        .and_then(|p| p.rsplit(['/', '\\']).next())
+        .and_then(|name| name.rsplit_once('.'))
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .or_else(|| item["Container"].as_str().map(str::to_ascii_lowercase))
+        .unwrap_or_default();
+    let playable = is_supported(Path::new(&format!("x.{extension}")));
+    let cached = cache.join(format!("{id}.{}", if playable { extension.as_str() } else { "mp3" }));
+
+    Some(Track {
+        path: local.unwrap_or(cached),
+        title: text("Name"),
+        artist,
+        album: text("Album"),
+        genre: item["Genres"][0].as_str().unwrap_or_default().to_string(),
+        track_no: item["IndexNumber"].as_u64().map(|n| n as u32),
+        year: item["ProductionYear"].as_u64().map(|n| n as u32),
+        duration_secs: item["RunTimeTicks"].as_u64().unwrap_or(0) as f64 / 10_000_000.0,
+        bitrate_kbps: source["Bitrate"].as_u64().map(|b| (b / 1000) as u32),
+        // Sunucudaki dosyaların etiketlerine dokunulmaz.
+        tags_synced: true,
+        remote: Some(RemoteRef { id, image_id, entry: String::new(), transcode: !playable }),
+        ..Default::default()
+    })
+}
+
+/// Önbellek `limit` baytı aşarsa en uzun süredir dokunulmayan parçaları siler.
+pub fn trim_cache(data_dir: &Path, limit: u64) {
+    let Ok(dir) = std::fs::read_dir(data_dir.join(CACHE_DIR)) else { return };
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = dir
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            meta.is_file().then(|| (meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len(), entry.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort();
+    for (_, size, path) in files {
+        if total <= limit {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total -= size;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_are_normalized() {
+        assert_eq!(normalize_url(" localhost:8096/ ").as_deref(), Some("http://localhost:8096"));
+        assert_eq!(normalize_url("https://music.example.com/jf/").as_deref(), Some("https://music.example.com/jf"));
+        assert_eq!(normalize_url("ftp://example.com"), None);
+        assert_eq!(normalize_url("http://"), None);
+        assert_eq!(normalize_url("iki kelime"), None);
+        assert_eq!(normalize_url(""), None);
+    }
+
+    #[test]
+    fn tracks_are_parsed() {
+        let item = json!({
+            "Id": "a1", "Name": "Afterglow", "Artists": ["Aurora Vale", "Kestrel"], "Album": "Glass Horizons",
+            "AlbumId": "al", "AlbumPrimaryImageTag": "t", "ImageTags": {}, "Genres": ["Pop"],
+            "IndexNumber": 2, "ProductionYear": 2022, "RunTimeTicks": 450_000_000u64,
+            "Path": "/srv/music/Aurora Vale/02 Afterglow.FLAC",
+            "MediaSources": [{ "Size": 5, "Bitrate": 900_000 }]
+        });
+        let t = parse_track(&item, Path::new("cache")).unwrap();
+        assert_eq!((t.title.as_str(), t.artist.as_str(), t.album.as_str()), ("Afterglow", "Aurora Vale, Kestrel", "Glass Horizons"));
+        assert_eq!((t.track_no, t.year, t.duration_secs, t.bitrate_kbps), (Some(2), Some(2022), 45.0, Some(900)));
+        assert_eq!(t.path, Path::new("cache").join("a1.flac"));
+        let remote = t.remote.unwrap();
+        assert_eq!((remote.image_id.as_deref(), remote.transcode), (Some("al"), false));
+        assert!(t.tags_synced);
+    }
+
+    #[test]
+    fn unknown_formats_are_transcoded_and_bad_ids_rejected() {
+        let t = parse_track(&json!({ "Id": "b2", "Name": "x", "Path": "/m/x.opus" }), Path::new("c")).unwrap();
+        assert!(t.remote.unwrap().transcode);
+        assert_eq!(t.path, Path::new("c").join("b2.mp3"));
+        // Kimlik dosya adında kullanılır; yol karakteri taşıyamaz.
+        assert!(parse_track(&json!({ "Id": "../b2", "Name": "x" }), Path::new("c")).is_none());
+        assert!(parse_track(&json!({ "Name": "x" }), Path::new("c")).is_none());
+    }
+
+    #[test]
+    fn local_files_must_match_in_size() {
+        let file = std::env::temp_dir().join(format!("oxitune-jf-{}.mp3", std::process::id()));
+        std::fs::write(&file, b"12345").unwrap();
+        let item = |size: u64| json!({ "Id": "c3", "Name": "x", "Path": file.to_string_lossy(), "MediaSources": [{ "Size": size }] });
+        let same = parse_track(&item(5), Path::new("c")).unwrap();
+        let other = parse_track(&item(6), Path::new("c")).unwrap();
+        std::fs::remove_file(&file).ok();
+        assert_eq!(same.path, file);
+        assert_eq!(other.path, Path::new("c").join("c3.mp3"));
+    }
+
+    #[test]
+    fn list_entries_skip_videos() {
+        let value = json!({ "Items": [
+            { "Id": "a", "Type": "Audio", "PlaylistItemId": "e1" },
+            { "Id": "v", "Type": "MusicVideo", "PlaylistItemId": "e2" }
+        ]});
+        assert_eq!(parse_entries(&value), [ListEntry { item: "a".into(), entry: "e1".into() }]);
+        assert!(parse_entries(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn cache_is_trimmed_oldest_first() {
+        let base = std::env::temp_dir().join(format!("oxitune-trim-{}", std::process::id()));
+        let dir = base.join(CACHE_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, age) in [("eski.mp3", 100), ("yeni.mp3", 1)] {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            file.set_len(10).unwrap();
+            file.set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+        }
+        trim_cache(&base, 15);
+        let left = (dir.join("eski.mp3").exists(), dir.join("yeni.mp3").exists());
+        std::fs::remove_dir_all(&base).ok();
+        assert_eq!(left, (false, true));
+    }
+}

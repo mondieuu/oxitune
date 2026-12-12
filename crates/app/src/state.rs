@@ -6,6 +6,7 @@ use oxitune_core::{tr, trf};
 use std::path::PathBuf;
 
 use oxitune_core::{Lang, Library, PlaybackOrder, Playlist, PlaylistKind};
+use oxitune_plugins::jellyfin::Connection;
 use oxitune_plugins::EqSettings;
 
 use crate::theme::ThemeKind;
@@ -45,6 +46,10 @@ pub struct SavedState {
     /// tuşları medya kartı üzerinden çalara iletir ve kartı açar. Yakalama
     /// açıkken tuş Windows'a ulaşmadığı için kart açılmaz.
     pub global_media_keys: bool,
+    /// Açık Jellyfin oturumu. Belirteç diske şifreli yazılır.
+    pub server: Option<Connection>,
+    /// Sunucunun bu kurulumu tanıması için rastgele kimlik.
+    pub device_id: String,
 }
 
 impl Default for SavedState {
@@ -66,6 +71,8 @@ impl Default for SavedState {
             theme: ThemeKind::default(),
             lang: Lang::default(),
             global_media_keys: false,
+            server: None,
+            device_id: String::new(),
         }
     }
 }
@@ -92,6 +99,13 @@ fn resolve_data_dir(base: &std::path::Path) -> PathBuf {
     current
 }
 
+/// Kurulum için rastgele kimlik (32 onaltılık basamak).
+fn random_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let part = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", part(), part())
+}
+
 fn state_file() -> PathBuf {
     data_dir().join("state.json")
 }
@@ -115,15 +129,21 @@ impl SavedState {
         }
         state.active_playlist = state.active_playlist.min(state.playlists.len() - 1);
         state.volume = state.volume.clamp(0.0, 1.0);
+        // Belirteç açılamıyorsa (klasör başka bir bilgisayardan kopyalanmış) oturum kapalı sayılır.
+        state.server = state.server.take().and_then(|c| crate::secret::open(&c.token).map(|token| Connection { token, ..c }));
+        if state.device_id.is_empty() {
+            state.device_id = random_id();
+        }
         state
     }
 
     /// Yarım yazılmış dosya bırakmamak için önce geçici dosyaya yazar.
-    pub fn save(&self) -> Result<(), String> {
+    pub fn save(mut self) -> Result<(), String> {
+        self.server = self.server.take().and_then(|c| crate::secret::seal(&c.token).map(|token| Connection { token, ..c }));
         let file = state_file();
         let dir = file.parent().ok_or(tr("Could not determine the data folder", "Veri klasörü belirlenemedi"))?;
         std::fs::create_dir_all(dir).map_err(|e| trf!("Could not create the data folder: {e}", "Veri klasörü oluşturulamadı: {e}"))?;
-        let json = serde_json::to_string(self).map_err(|e| e.to_string())?;
+        let json = serde_json::to_string(&self).map_err(|e| e.to_string())?;
         let tmp = file.with_extension("json.tmp");
         std::fs::write(&tmp, json).map_err(|e| trf!("Could not write the state: {e}", "Durum yazılamadı: {e}"))?;
         std::fs::rename(&tmp, &file).map_err(|e| trf!("Could not save the state: {e}", "Durum kaydedilemedi: {e}"))

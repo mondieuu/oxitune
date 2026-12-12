@@ -4,10 +4,12 @@
 //! * [`spectrum`] — spektrum / dalga formu görselleştirici (dinleyici eklenti)
 //! * [`lyrics`] — LRC ayrıştırıcı, yerel ve çevrimiçi şarkı sözü kaynağı
 //! * [`metadata`] — eksik etiketleri ve albüm kapağını çevrimiçi arar
+//! * [`jellyfin`] — kullanıcının Jellyfin sunucusundaki kitaplık ve çalma listeleri
 //! * [`update`] — GitHub sürümlerinden güncelleme denetimi ve doğrulamalı indirme
 
 pub mod biography;
 pub mod eq;
+pub mod jellyfin;
 pub mod lyrics;
 pub mod metadata;
 mod net;

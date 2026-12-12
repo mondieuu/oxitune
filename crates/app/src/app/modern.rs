@@ -666,12 +666,23 @@ impl App {
         if self.library.tracks.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() / 3.0);
-                let text = if self.pending_scans > 0 { tr("Scanning the library…", "Kütüphane taranıyor…") } else { tr("The library is empty.", "Kütüphane boş.") };
+                let text = if self.pending_scans > 0 {
+                    tr("Scanning the library…", "Kütüphane taranıyor…")
+                } else if self.server.syncing() {
+                    tr("Loading the library…", "Kütüphane yükleniyor…")
+                } else {
+                    tr("The library is empty.", "Kütüphane boş.")
+                };
                 ui.label(RichText::new(text).size(18.0).color(pal.faded));
-                if self.pending_scans == 0 {
+                if self.pending_scans == 0 && !self.server.syncing() {
                     ui.add_space(8.0);
                     if ui.button(tr("Add music folder…", "Müzik klasörü ekle…")).clicked() {
                         self.pick_library_folder();
+                    }
+                    if !self.server.connected()
+                        && ui.button(tr("Connect to a Jellyfin server…", "Jellyfin sunucusuna bağlan…")).clicked()
+                    {
+                        self.settings_open = true;
                     }
                 }
             });
@@ -766,9 +777,9 @@ impl App {
                                 action = Some(LibAction::Add { indices: album.indices.clone(), play: true });
                                 ui.close_menu();
                             }
-                            if ui.button(tr("Add album to playlist", "Albümü listeye ekle")).clicked() {
-                                action = Some(LibAction::Add { indices: album.indices.clone(), play: false });
-                                ui.close_menu();
+                            let on_server = album.indices.iter().any(|i| self.library.tracks[*i].remote.is_some());
+                            if let Some(playlist) = super::server::playlist_menu(ui, &self.playlists, on_server) {
+                                action = Some(LibAction::AddTo { indices: album.indices.clone(), playlist });
                             }
                             if ui.button(tr("Open the artist's tracks in a tab", "Sanatçının şarkılarını sekmede aç")).clicked() {
                                 action = Some(LibAction::OpenArtist(album.artist.clone()));
@@ -863,6 +874,15 @@ impl App {
             if response.double_clicked() {
                 *action = Some(LibAction::Open { index: track_index, play: true });
             }
+            response.context_menu(|ui| {
+                if ui.button(tr("Play", "Çal")).clicked() {
+                    *action = Some(LibAction::Open { index: track_index, play: true });
+                    ui.close_menu();
+                }
+                if let Some(playlist) = super::server::playlist_menu(ui, &self.playlists, track.remote.is_some()) {
+                    *action = Some(LibAction::AddTo { indices: vec![track_index], playlist });
+                }
+            });
             response.on_hover_text(tr("Double-click: play", "Çift tıklama: çal"));
         }
     }
@@ -1023,6 +1043,9 @@ impl App {
                             if ui.button(tr("Look up info online", "Bilgileri çevrimiçi ara")).clicked() {
                                 action = Some(RowAction::LookUp(*index));
                                 ui.close_menu();
+                            }
+                            if let Some(playlist) = super::server::playlist_menu(ui, &self.playlists, track.remote.is_some()) {
+                                action = Some(RowAction::AddTo(*index, playlist));
                             }
                             if !dynamic && ui.button(tr("Remove from playlist", "Listeden kaldır")).clicked() {
                                 action = Some(RowAction::Remove(*index));

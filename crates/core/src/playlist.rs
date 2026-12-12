@@ -46,6 +46,9 @@ pub struct Playlist {
     pub tracks: Vec<Track>,
     #[serde(default)]
     pub kind: PlaylistKind,
+    /// Müzik sunucusundaki listenin kimliği; yalnızca yerel listelerde boş.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
 }
 
 impl Playlist {
@@ -54,6 +57,7 @@ impl Playlist {
             name: name.into(),
             tracks: Vec::new(),
             kind: PlaylistKind::Normal,
+            server_id: None,
         }
     }
 
@@ -62,6 +66,7 @@ impl Playlist {
             name: tr("All songs", "Tüm şarkılar").into(),
             tracks: Vec::new(),
             kind: PlaylistKind::AllSongs,
+            server_id: None,
         }
     }
 
@@ -71,6 +76,7 @@ impl Playlist {
             name: name.clone(),
             tracks: Vec::new(),
             kind: PlaylistKind::Artist(name),
+            server_id: None,
         }
     }
 

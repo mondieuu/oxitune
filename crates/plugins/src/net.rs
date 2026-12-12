@@ -3,22 +3,38 @@
 #[allow(unused_imports)]
 use oxitune_core::{tr, trf};
 use std::io::Read;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-fn agent() -> Result<ureq::Agent, String> {
+fn agent(timeout: Duration) -> Result<ureq::Agent, String> {
     let tls = native_tls::TlsConnector::new().map_err(|e| trf!("Could not initialise TLS: {e}", "TLS başlatılamadı: {e}"))?;
     Ok(ureq::AgentBuilder::new()
         .tls_connector(Arc::new(tls))
-        .timeout(Duration::from_secs(15))
+        .timeout(timeout)
         .user_agent(concat!("oxitune/", env!("CARGO_PKG_VERSION")))
         .build())
 }
 
+/// Müzik sunucusuna yapılan isteklerin paylaştığı istemci. Bağlantı açık tutulup
+/// yeniden kullanılır; yoksa Windows'ta `localhost` her istekte önce IPv6'yı
+/// deneyip saniyeler kaybettirebilir. Süre sınırı istek başına verilir.
+pub(crate) fn shared_agent() -> Result<ureq::Agent, String> {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    match AGENT.get() {
+        Some(agent) => Ok(agent.clone()),
+        None => {
+            let agent = agent(TIMEOUT)?;
+            Ok(AGENT.get_or_init(|| agent).clone())
+        }
+    }
+}
+
+const TIMEOUT: Duration = Duration::from_secs(15);
+
 /// GET isteği atar. 404 "bulunamadı" demektir ve `Ok(None)` döner; diğer
 /// hatalar (ağ yok, sunucu hatası) `Err` olur.
 pub fn get_text(url: &str, query: &[(&str, &str)]) -> Result<Option<String>, String> {
-    let mut request = agent()?.get(url);
+    let mut request = agent(TIMEOUT)?.get(url);
     for (key, value) in query {
         request = request.query(key, value);
     }
@@ -34,7 +50,7 @@ pub fn get_text(url: &str, query: &[(&str, &str)]) -> Result<Option<String>, Str
 
 /// En fazla `max_bytes` büyüklüğünde ikili içerik indirir.
 pub fn get_bytes(url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let response = agent()?.get(url).call().map_err(|e| trf!("Download failed: {e}", "İndirme başarısız: {e}"))?;
+    let response = agent(TIMEOUT)?.get(url).call().map_err(|e| trf!("Download failed: {e}", "İndirme başarısız: {e}"))?;
     let mut data = Vec::new();
     response
         .into_reader()

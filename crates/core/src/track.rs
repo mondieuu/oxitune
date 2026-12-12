@@ -10,6 +10,22 @@ use lofty::tag::items::Timestamp;
 use lofty::tag::{Tag, TagType};
 use serde::{Deserialize, Serialize};
 
+/// Müzik sunucusundaki karşılık: parça sunucudan geliyorsa doludur.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RemoteRef {
+    /// Parçanın sunucudaki kimliği.
+    pub id: String,
+    /// Kapağı gösterilecek öğe (parçanın kendisi ya da albümü).
+    #[serde(default)]
+    pub image_id: Option<String>,
+    /// Çalma listesindeki satırın kimliği; satırı çıkarmak için gerekir.
+    #[serde(default)]
+    pub entry: String,
+    /// Çözücünün tanımadığı biçim: sunucu mp3'e çevirir.
+    #[serde(default)]
+    pub transcode: bool,
+}
+
 /// Tek bir ses dosyası ve etiketlerinden okunan bilgiler.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Track {
@@ -38,6 +54,10 @@ pub struct Track {
     /// Çevrimiçi bulunan bilgiler dosyanın etiketlerine yazıldı mı?
     #[serde(default)]
     pub tags_synced: bool,
+    /// Sunucudan gelen parçalarda dolu. `path` bu bilgisayardaki dosyayı ya da
+    /// (henüz inmemiş olabilecek) önbellek dosyasını gösterir.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteRef>,
 }
 
 impl Track {

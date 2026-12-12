@@ -6,9 +6,8 @@
 
 **A fast, easy-to-use music player written in Rust.**
 
-Instant response, a clean modern interface, synced lyrics, album art and a one-click installer.
+Your own files or your own [Jellyfin](https://jellyfin.org) server, a clean modern interface, synced lyrics, album art and a one-click installer.
 
-[![CI](https://github.com/mondieuu/oxitune/actions/workflows/ci.yml/badge.svg)](https://github.com/mondieuu/oxitune/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/mondieuu/oxitune?color=1d9bf0)](https://github.com/mondieuu/oxitune/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078d4)
@@ -40,9 +39,10 @@ entry in *Settings → Apps*, so you can uninstall it like any other program.
 
 - **Fast.** A native Rust app (egui) that starts instantly and stays responsive with large libraries; album art is decoded on a background thread.
 - **Library and playlists.** Add folders, browse by artist and album, open an album to see its tracks, or use the *All songs* tab. Multiple playlists, drag and drop, search that ignores case and diacritics.
+- **Your own Jellyfin server.** Sign in under *File → Settings* and the server's library and playlists appear next to your local music. Changes to playlists are saved on the server, so they show up on your other devices. Songs are downloaded before they play and the next one is fetched ahead.
 - **Lots of formats.** MP3, FLAC, OGG/Vorbis, WAV, AAC/M4A and more (via Symphonia).
 - **Synced lyrics.** Reads `.lrc` files and embedded lyrics, and can fetch missing ones from [lrclib.net](https://lrclib.net).
-- **Online metadata.** Finds missing titles, artists, albums and cover art, shows an artist biography, and can write the corrected tags back to your files (both optional).
+- **Online metadata.** Finds missing titles, artists, albums and cover art, shows an artist biography, and can write the corrected tags back to your files (both optional; files that belong to a server are never changed).
 - **10-band equalizer** and a **spectrum / waveform visualizer**.
 - **Windows integration.** Media keys, the Windows media card (volume flyout / lock screen), and Previous / Play / Next buttons on the taskbar thumbnail.
 - **Themes.** *Modern* (dark and light, with colors taken from the album art) and *Classic*.
@@ -60,9 +60,18 @@ entry in *Settings → Apps*, so you can uninstall it like any other program.
     <td><img src="docs/images/visualizer.png" alt="Visualizer"></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/images/settings.png" alt="Settings with update check" width="60%"></td>
+    <td colspan="2" align="center"><img src="docs/images/settings.png" alt="Settings with the Jellyfin server" width="60%"></td>
   </tr>
 </table>
+
+## Connecting to Jellyfin
+
+1. Open *File → Settings → Music server (Jellyfin)*.
+2. Enter the address (for example `http://localhost:8096` or `https://music.example.com`), your user name and password, and press **Sign in**.
+
+The password is used once and never stored. The access token Jellyfin returns is encrypted with your
+Windows account. The library is synced when Oxitune starts and every five minutes. If the server runs on the same
+PC, songs are played straight from their folder and nothing is copied.
 
 ## Keyboard shortcuts
 
@@ -79,7 +88,7 @@ entry in *Settings → Apps*, so you can uninstall it like any other program.
 
 Oxitune only talks to the internet when you let it: lyrics ([lrclib.net](https://lrclib.net)), track
 metadata and cover art (iTunes Search API), artist biographies (Wikipedia) and update checks
-(GitHub). Online lookups can be turned off in *Settings*, and your music files never leave your PC.
+(GitHub). If you sign in to a Jellyfin server, Oxitune also talks to that server. Online lookups can be turned off in *Settings*, and your music files never leave your PC.
 
 ## Build from source
 
@@ -98,14 +107,15 @@ Project layout:
 | Path | Contents |
 | --- | --- |
 | `crates/core` | Track model, library scanning, playlists, audio engine, plugin interface |
-| `crates/plugins` | Equalizer, spectrum, lyrics, online metadata, biography, update checker |
+| `crates/plugins` | Equalizer, spectrum, Jellyfin client, lyrics, online metadata, biography, update checker |
 | `crates/app` | The egui user interface and Windows integration |
 | `crates/installer` | The self-extracting installer / uninstaller |
 | `scripts/` | Build and packaging scripts |
 | `docs/` | Screenshots and translated documentation |
 
-Releases are automated: pushing a tag such as `v0.2.0` makes GitHub Actions build the installer and
-publish it together with `SHA256SUMS.txt`, which is what the in-app updater downloads.
+Each release contains the installer and `SHA256SUMS.txt`, which is what the in-app updater downloads.
+
+The artists, songs and covers in the screenshots are made up.
 
 ## Contributing
 

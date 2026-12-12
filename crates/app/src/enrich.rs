@@ -4,17 +4,32 @@
 
 #[allow(unused_imports)]
 use oxitune_core::{tr, trf};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use oxitune_core::plugin::lock;
 use oxitune_core::{find_folder_cover, read_embedded_cover, Track};
+use oxitune_plugins::jellyfin::Connection;
 use oxitune_plugins::{metadata, Lyrics, OnlineInfo};
 
 /// iTunes Search API dakikada ~20 istekle sınırlı; aramalar arasında bekle.
 const SEARCH_INTERVAL: Duration = Duration::from_millis(3200);
+
+/// Kapakları sunucudan getirmek için açık oturum ve dosya → kapak kimliği eşlemesi.
+static SERVER: Mutex<Option<Connection>> = Mutex::new(None);
+static SERVER_IMAGES: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Default::default);
+
+pub fn set_server(connection: Option<Connection>) {
+    *lock(&SERVER) = connection;
+}
+
+/// Sunucudaki parçaların kapak kimliklerini kaydeder.
+pub fn register_server_images(tracks: &[Track]) {
+    let images = tracks.iter().filter_map(|t| Some((t.path.clone(), t.remote.as_ref()?.image_id.clone()?)));
+    *lock(&SERVER_IMAGES) = images.collect();
+}
 
 pub struct EnrichResult {
     pub path: PathBuf,
@@ -88,7 +103,7 @@ fn process(data_dir: &Path, mut track: Track, last_search: &mut Option<Instant>)
         error: None,
     };
 
-    let has_cover = load_cover_bytes(data_dir, &track.path).is_some();
+    let has_cover = load_or_fetch_cover(data_dir, &track.path).is_some();
     let needs_info = track.title_is_file_name() || track.artist.is_empty() || track.album.is_empty();
     if needs_info || !has_cover {
         if let Some(wait) = last_search.and_then(|at| SEARCH_INTERVAL.checked_sub(at.elapsed())) {
@@ -154,6 +169,19 @@ pub fn load_cover_bytes(data_dir: &Path, track_path: &Path) -> Option<Vec<u8>> {
         .or_else(|| find_folder_cover(track_path).and_then(|file| std::fs::read(file).ok()))
         .or_else(|| std::fs::read(cover_cache_path(data_dir, track_path)).ok())
         .filter(|bytes| !bytes.is_empty())
+}
+
+/// Kapak diskte yoksa müzik sunucusundan getirip önbelleğe yazar.
+/// Ağ beklediğinden arayüz iş parçacığından çağrılmaz.
+pub fn load_or_fetch_cover(data_dir: &Path, track_path: &Path) -> Option<Vec<u8>> {
+    if let Some(bytes) = load_cover_bytes(data_dir, track_path) {
+        return Some(bytes);
+    }
+    let image = lock(&SERVER_IMAGES).get(track_path).cloned()?;
+    let connection = lock(&SERVER).clone()?;
+    let bytes = connection.cover(&image).ok()??;
+    write_cache(&cover_cache_path(data_dir, track_path), &bytes);
+    Some(bytes)
 }
 
 /// Söz: önce parçanın yanındaki .lrc / etiket, sonra çevrimiçi önbellek.

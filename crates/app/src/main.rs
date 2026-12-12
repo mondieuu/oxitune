@@ -5,6 +5,7 @@ mod app;
 mod covers;
 mod enrich;
 mod logo;
+mod secret;
 mod state;
 mod taskbar;
 mod theme;

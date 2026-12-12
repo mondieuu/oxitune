@@ -20,9 +20,11 @@ use crate::state::{data_dir, SavedState, VisMode};
 use crate::taskbar::{MediaInfo, MediaState, Taskbar, ThumbCmd};
 use crate::theme::{self, ThemeKind};
 use oxitune_plugins::biography::Biography;
+use oxitune_plugins::jellyfin::ListOp;
 use oxitune_plugins::update::Release;
 
 mod modern;
+mod server;
 mod settings;
 
 const ACCENT: Color32 = Color32::from_rgb(240, 160, 60);
@@ -50,6 +52,7 @@ enum BgMsg {
     Bio { artist: String, result: Result<Option<Biography>, String> },
     Update { manual: bool, result: Result<Option<Release>, String> },
     UpdateDownloaded(Result<PathBuf, String>),
+    Server(server::ServerMsg),
 }
 
 enum RowAction {
@@ -57,11 +60,15 @@ enum RowAction {
     Play(usize),
     Remove(usize),
     LookUp(usize),
+    /// (satır, liste): parçayı seçilen çalma listesine ekle.
+    AddTo(usize, usize),
 }
 
 enum LibAction {
     /// Kütüphane indekslerini etkin listeye ekle; `play` ise ilkini çal.
     Add { indices: Vec<usize>, play: bool },
+    /// Kütüphane indekslerini seçilen çalma listesine ekle.
+    AddTo { indices: Vec<usize>, playlist: usize },
     /// Şarkıyı etkin listede bul (yoksa ekle), seç ve görünür alana kaydır.
     Open { index: usize, play: bool },
     /// Sanatçının şarkılarını yeni (ya da var olan) bir sekmede aç.
@@ -92,6 +99,8 @@ pub struct App {
     settings_open: bool,
     auto_update_check: bool,
     update: settings::UpdateState,
+    /// Jellyfin sunucusu: oturum ve süren işler.
+    server: server::ServerState,
 
     playlists: Vec<Playlist>,
     active: usize,
@@ -205,6 +214,13 @@ impl App {
             eq,
             spectrum,
             chain: chain_handle,
+            server: server::ServerState::start(
+                saved.server,
+                saved.device_id,
+                data_dir.clone(),
+                tx.clone(),
+                cc.egui_ctx.clone(),
+            ),
             lang: saved.lang,
             global_media_keys: saved.global_media_keys,
             settings_open: false,
@@ -257,6 +273,7 @@ impl App {
             rng: seed | 1,
         };
 
+        enrich::register_server_images(&app.library.tracks);
         // Açılışta GitHub'dan yeni sürüm var mı (arka planda, ayardan kapatılabilir).
         if app.auto_update_check {
             app.check_for_updates(false);
@@ -300,6 +317,8 @@ impl App {
             auto_update_check: self.auto_update_check,
             auto_online: self.auto_online,
             write_tags: self.write_tags,
+            server: self.server.connection.clone(),
+            device_id: self.server.device_id.clone(),
         }
         .save()
     }
@@ -343,7 +362,7 @@ impl App {
                         }
                         ScanTarget::Playlist { index, play_first } => {
                             // Tarama sürerken liste silinmiş ya da dinamik bir sekmeye geçilmiş olabilir.
-                            let normal = self.playlists.get(index).is_some_and(|p| p.kind == PlaylistKind::Normal);
+                            let normal = self.playlists.get(index).is_some_and(|p| p.kind == PlaylistKind::Normal && p.server_id.is_none());
                             let index = if normal { index } else { self.target_playlist() };
                             let first = self.playlists[index].tracks.len();
                             if self.auto_online {
@@ -376,6 +395,7 @@ impl App {
                 }
                 BgMsg::Enriched(result) => self.apply_enrichment(result),
                 BgMsg::Update { manual, result } => self.on_update_checked(manual, result),
+                BgMsg::Server(msg) => self.on_server(msg),
                 BgMsg::UpdateDownloaded(result) => self.on_update_downloaded(result),
                 BgMsg::Bio { artist, result } => {
                     if self.modern.bio.artist == artist {
@@ -576,6 +596,9 @@ impl App {
         else {
             return;
         };
+        if self.wait_for_download(playlist, index, &track) {
+            return;
+        }
         let Some(engine) = self.engine.as_mut() else {
             self.status = tr("No audio device; cannot play", "Ses aygıtı yok; çalınamıyor").into();
             return;
@@ -609,6 +632,7 @@ impl App {
                 self.publish_media();
                 // Az önce çalan parça artık serbest; bekleyen etiketleri yaz.
                 self.queue_tag_writes();
+                self.prefetch_next();
             }
             Err(e) => {
                 // Bozuk dosyada takılıp kalma: konumu ilerlet ki İleri bir sonrakine geçsin.
@@ -634,6 +658,7 @@ impl App {
     }
 
     fn stop(&mut self) {
+        self.cancel_waiting();
         self.stop_keep_position();
         self.status = tr("Stopped", "Durduruldu").into();
     }
@@ -686,12 +711,14 @@ impl App {
 
     /// Dosya eklemek için normal bir çalma listesi döndürür. Etkin sekme
     /// "Tüm şarkılar" ya da sanatçı sekmesi gibi dinamik bir görünümse ilk
-    /// normal listeye geçilir (hiç yoksa oluşturulur).
+    /// normal listeye geçilir (hiç yoksa oluşturulur). Sunucudaki listeler
+    /// burada kullanılmaz: bir albümü çalmak telefondaki listeyi değiştirmesin.
     fn target_playlist(&mut self) -> usize {
-        if self.playlists[self.active].kind == PlaylistKind::Normal {
+        let local = |p: &Playlist| p.kind == PlaylistKind::Normal && p.server_id.is_none();
+        if local(&self.playlists[self.active]) {
             return self.active;
         }
-        let index = match self.playlists.iter().position(|p| p.kind == PlaylistKind::Normal) {
+        let index = match self.playlists.iter().position(local) {
             Some(index) => index,
             None => {
                 self.playlists.push(Playlist::new(tr("Default", "Varsayılan")));
@@ -754,10 +781,13 @@ impl App {
         if self.playlists[active].kind != PlaylistKind::Normal {
             return; // Dinamik görünümlerden parça silinmez.
         }
-        let tracks = &mut self.playlists[active].tracks;
-        if index >= tracks.len() {
+        let Some(entry) = self.playlists[active].tracks.get(index).map(|t| t.remote.as_ref().map(|r| r.entry.clone())) else {
             return;
+        };
+        if let Some(id) = self.playlists[active].server_id.clone() {
+            self.server_op(ListOp::Remove { id, entry: entry.unwrap_or_default() });
         }
+        let tracks = &mut self.playlists[active].tracks;
         tracks.remove(index);
         self.selected = if tracks.is_empty() { None } else { Some(index.min(tracks.len() - 1)) };
         if let Some((pl, i)) = self.playing {
@@ -935,10 +965,7 @@ impl App {
                 ui.separator();
                 if ui.button(tr("New playlist", "Yeni çalma listesi")).clicked() {
                     ui.close_menu();
-                    let name = trf!("Playlist {}", "Liste {}", self.playlists.len() + 1);
-                    self.playlists.push(Playlist::new(name));
-                    self.active = self.playlists.len() - 1;
-                    self.selected = None;
+                    self.new_playlist();
                 }
                 ui.separator();
                 let settings_label = if self.update.release.is_some() {
@@ -963,6 +990,16 @@ impl App {
                 if ui.button(tr("Rescan", "Yeniden tara")).clicked() {
                     ui.close_menu();
                     self.rescan_library();
+                }
+                ui.separator();
+                if self.server.connected() {
+                    if ui.button(tr("Sync with the server", "Sunucuyla eşitle")).clicked() {
+                        ui.close_menu();
+                        self.sync_server();
+                    }
+                } else if ui.button(tr("Connect to a Jellyfin server…", "Jellyfin sunucusuna bağlan…")).clicked() {
+                    ui.close_menu();
+                    self.settings_open = true;
                 }
             });
             ui.menu_button(tr("View", "Görünüm"), |ui| {
@@ -1059,7 +1096,8 @@ impl App {
     }
 
     fn rescan_library(&mut self) {
-        self.library.tracks.clear();
+        self.library.tracks.retain(|t| t.remote.is_some());
+        self.sync_server();
         self.lib_tree_stale = true;
         let folders = self.library.folders.clone();
         self.scan(folders, ScanTarget::Library);
@@ -1193,7 +1231,7 @@ impl App {
                     if confirmed || cancelled || response.clicked_elsewhere() {
                         if let Some((_, name)) = self.renaming.take() {
                             if !cancelled && !name.trim().is_empty() {
-                                self.playlists[index].name = name.trim().to_string();
+                                self.rename_playlist(index, name.trim());
                             }
                         }
                     }
@@ -1215,7 +1253,8 @@ impl App {
                             self.renaming = Some((index, self.playlists[index].name.clone()));
                             ui.close_menu();
                         }
-                        if ui.button(tr("Clear playlist", "Listeyi temizle")).clicked() {
+                        let local = self.playlists[index].server_id.is_none();
+                        if local && ui.button(tr("Clear playlist", "Listeyi temizle")).clicked() {
                             self.playlists[index].tracks.clear();
                             if self.playing.is_some_and(|(pl, _)| pl == index) {
                                 self.playing = None;
@@ -1240,15 +1279,12 @@ impl App {
                 });
             }
             if ui.button("+").on_hover_text(tr("New playlist", "Yeni çalma listesi")).clicked() {
-                let name = trf!("Playlist {}", "Liste {}", self.playlists.len() + 1);
-                self.playlists.push(Playlist::new(name));
-                self.active = self.playlists.len() - 1;
-                self.selected = None;
+                self.new_playlist();
             }
         });
         if let Some(index) = delete {
             self.renaming = None;
-            self.delete_playlist(index);
+            self.request_delete_playlist(index);
         }
     }
 
@@ -1346,6 +1382,9 @@ impl App {
                             action = Some(RowAction::LookUp(index));
                             ui.close_menu();
                         }
+                        if let Some(playlist) = server::playlist_menu(ui, &self.playlists, track.remote.is_some()) {
+                            action = Some(RowAction::AddTo(index, playlist));
+                        }
                         if !dynamic && ui.button(tr("Remove from playlist", "Listeden kaldır")).clicked() {
                             action = Some(RowAction::Remove(index));
                             ui.close_menu();
@@ -1365,6 +1404,11 @@ impl App {
                 self.play_at(self.active, index);
             }
             Some(RowAction::Remove(index)) => self.remove_track(index),
+            Some(RowAction::AddTo(index, playlist)) => {
+                if let Some(track) = self.playlists[self.active].tracks.get(index).cloned() {
+                    self.add_tracks_to(playlist, vec![track]);
+                }
+            }
             Some(RowAction::LookUp(index)) => {
                 if let Some(track) = self.playlists[self.active].tracks.get(index) {
                     self.status = trf!("Looking up online: {}", "Çevrimiçi aranıyor: {}", track.title);
@@ -1469,6 +1513,10 @@ impl App {
                 if play {
                     self.play_at(target, first);
                 }
+            }
+            Some(LibAction::AddTo { indices, playlist }) => {
+                let tracks = indices.iter().filter_map(|i| self.library.tracks.get(*i).cloned()).collect();
+                self.add_tracks_to(playlist, tracks);
             }
             Some(LibAction::Open { index, play }) => {
                 if let Some(track) = self.library.tracks.get(index).cloned() {
@@ -1865,6 +1913,7 @@ impl eframe::App for App {
             // Kütüphane değişti: ağaç ve dinamik sekmeler (Tüm şarkılar, sanatçılar) yenilenir.
             self.rebuild_library_tree();
         }
+        self.server_tick();
         self.handle_input(ctx);
 
         if self.state == PlayState::Playing && self.engine.as_ref().is_some_and(|e| e.finished()) {
@@ -1909,11 +1958,16 @@ impl eframe::App for App {
 
         let mut settings_open = self.settings_open;
         egui::Window::new(tr("Settings", "Ayarlar"))
+            .default_pos(ctx.screen_rect().center_top() + egui::vec2(-237.0, 50.0))
             .open(&mut settings_open)
             .resizable(false)
             .collapsible(false)
-            .show(ctx, |ui| self.ui_settings(ui));
+            .show(ctx, |ui| {
+                let height = (ctx.screen_rect().height() - 130.0).max(200.0);
+                egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| self.ui_settings(ui));
+            });
         self.settings_open = settings_open;
+        self.ui_confirm_delete(ctx);
 
         let mut plugins_open = self.show_plugins;
         egui::Window::new(tr("Installed plugins", "Yüklü eklentiler"))
@@ -1955,8 +2009,11 @@ impl eframe::App for App {
         let bars_falling = self.show_visualizer && self.vis_levels.iter().any(|l| *l > 0.0);
         if self.state == PlayState::Playing || bars_falling {
             ctx.request_repaint_after(Duration::from_millis(33));
-        } else if self.pending_scans > 0 || self.lyrics_loading || self.enricher.pending() > 0 {
+        } else if self.pending_scans > 0 || self.lyrics_loading || self.enricher.pending() > 0 || self.server.busy() {
             ctx.request_repaint_after(Duration::from_millis(200));
+        } else if self.server.connected() {
+            // Aralıklı eşitleme için ara sıra uyan.
+            ctx.request_repaint_after(Duration::from_secs(60));
         }
     }
 

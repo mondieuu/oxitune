@@ -54,7 +54,7 @@ impl CoverCache {
         let (result_tx, results) = mpsc::channel::<Loaded>();
         std::thread::spawn(move || {
             for key in request_rx {
-                let image = enrich::load_cover_bytes(&data_dir, &key).and_then(|bytes| decode(&bytes));
+                let image = enrich::load_or_fetch_cover(&data_dir, &key).and_then(|bytes| decode(&bytes));
                 if result_tx.send(Loaded { key, image }).is_err() {
                     break;
                 }
@@ -107,6 +107,11 @@ impl CoverCache {
         self.entries.insert(key.to_path_buf(), Entry { state: State::Loading, used: tick });
         let _ = self.requests.send(key.to_path_buf());
         None
+    }
+
+    /// "Yok" kayıtlarını atar; sunucuya bağlanınca kapaklar yeniden denenir.
+    pub fn forget_missing(&mut self) {
+        self.entries.retain(|_, e| !matches!(e.state, State::Missing));
     }
 
     /// Yeni kapak indirildiğinde eski ("yok") kaydı atar; yeniden yüklenir.

@@ -59,7 +59,8 @@ impl Library {
 
     pub fn remove_folder(&mut self, folder: &Path) {
         self.folders.retain(|f| f != folder);
-        self.tracks.retain(|t| !t.path.starts_with(folder));
+        // Sunucudan gelen parçalar, dosyası bu klasörde olsa da kalır.
+        self.tracks.retain(|t| t.remote.is_some() || !t.path.starts_with(folder));
     }
 
     /// Taranan parçaları ekler; aynı yol ikinci kez eklenmez.

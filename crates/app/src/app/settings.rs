@@ -134,6 +134,9 @@ impl App {
             ui.end_row();
         });
 
+        heading(ui, tr("Music server (Jellyfin)", "Müzik sunucusu (Jellyfin)"));
+        self.ui_server_settings(ui);
+
         heading(ui, tr("Online", "Çevrimiçi"));
         ui.checkbox(
             &mut self.auto_online,
