@@ -50,6 +50,10 @@ Yönetici izni gerekmez. Kurucu Başlat menüsü ve masaüstü kısayolları ekl
 - **Güncellemeler GitHub'dan.** *Ayarlar → Güncellemeleri denetle* yeni kurucuyu indirir, SHA-256 sağlama toplamını doğrular ve kurar.
 - **Taşınabilir veri.** Ayarlar, listeler ve kütüphane program yanındaki `oxitune-data` klasöründe durur.
 
+## iPhone ve iPad
+
+[`ios/`](../ios) klasöründe Oxitune'un iPhone ve iPad sürümü durur: kendi Jellyfin sunucun için SwiftUI ile yazılmış bir uygulama; listeler, arama, arka planda çalma ve çevrimdışı dinleme için indirme vardır. App Store'da yoktur; Xcode ile derleyip kendi telefonuna kurarsın. Adımlar [ios/README.md](../ios/README.md) dosyasında.
+
 ## Jellyfin'e bağlanma
 
 1. Oxitune'u açıp kullanıcı adınızı ve parolanızı yazın.

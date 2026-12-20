@@ -11,6 +11,7 @@ Your own files or your own [Jellyfin](https://jellyfin.org) server, a calm black
 [![Release](https://img.shields.io/github/v/release/mondieuu/oxitune?color=1d9bf0)](https://github.com/mondieuu/oxitune/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078d4)
+![Platform: iOS](https://img.shields.io/badge/platform-iOS-lightgrey)
 ![Rust](https://img.shields.io/badge/made%20with-Rust-b7410e)
 
 [**Download**](https://github.com/mondieuu/oxitune/releases/latest) · [Features](#features) · [Build from source](#build-from-source) · [Türkçe](docs/README.tr.md)
@@ -83,6 +84,10 @@ The optional *Modern* look:
     <td><img src="docs/images/visualizer.png" alt="Modern look, dark, with the visualizer"></td>
   </tr>
 </table>
+
+## iPhone and iPad
+
+The [`ios/`](ios) folder holds Oxitune for iPhone and iPad: a SwiftUI app for your own Jellyfin server, with playlists, search, background playback and downloads for offline listening. It is not on the App Store; you build it with Xcode and install it on your own device. See [ios/README.md](ios/README.md) (in Turkish) for the steps.
 
 ## Connecting to Jellyfin
 

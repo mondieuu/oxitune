@@ -1,0 +1,424 @@
+import SwiftUI
+
+// MARK: - Ana ekran "Müziğim"
+
+struct HomeScreen: View {
+    @Environment(AppModel.self) private var vm
+    let bottomPad: CGFloat
+    let onMore: (Track) -> Void
+    @State private var creating = false
+
+    var body: some View {
+        // Albüm ya da liste açılıp kapanınca her sekme kaldığı yerde dursun: her sekmenin kendi kaydırması var.
+        ZStack {
+            ForEach(Tab.allCases, id: \.self) { tab in
+                let selected = tab == vm.tab
+                HomeTab(tab: tab, selected: selected, bottomPad: bottomPad, onMore: onMore) { creating = true }
+                    .opacity(selected ? 1 : 0)
+                    .allowsHitTesting(selected)
+                    .accessibilityHidden(!selected)
+            }
+        }
+        .background(Palette.bg.ignoresSafeArea())
+        .nameDialog(isPresented: $creating) { vm.createPlaylist($0, nil) }
+    }
+}
+
+private struct HomeTab: View {
+    @Environment(AppModel.self) private var vm
+    let tab: Tab
+    let selected: Bool
+    let bottomPad: CGFloat
+    let onMore: (Track) -> Void
+    let onCreate: () -> Void
+
+    private let columns = [GridItem(.adaptive(minimum: 148), spacing: 16, alignment: .top)]
+
+    var body: some View {
+        let searching = selected && !vm.query.isBlank
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                header(searching: searching)
+                if searching {
+                    results
+                } else {
+                    switch tab {
+                    case .albums: grid(vm.albums) { vm.api.coverUrl($0.id) }
+                    case .genres: grid(vm.genres) { _ in nil }
+                    case .songs: songs
+                    case .playlists: playlists
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, bottomPad)
+        }
+        .scrollDismissesKeyboard(.immediately)
+    }
+
+    private func header(searching: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .bottom) {
+                Text(S.myMusic).largeTitle()
+                Spacer()
+                Button { vm.settingsOpen = true } label: {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 17))
+                        .foregroundStyle(Palette.accent)
+                        .frame(width: 34, height: 34)
+                        .background(Palette.elevated2, in: Circle())
+                }
+                .buttonStyle(Bounce(scale: 0.9))
+                .accessibilityLabel(S.settings)
+                .padding(.bottom, 4)
+            }
+            .padding(.top, 36)
+            .padding(.bottom, 10)
+            if vm.offline.isOffline {
+                Text(S.offlineBanner).font(.system(size: 13, weight: .medium)).foregroundStyle(Palette.accent).padding(.bottom, 10)
+            }
+            SearchField(value: selected ? vm.query : "") { vm.onQueryChange($0) }
+            Spacer().frame(height: 14)
+            if !searching {
+                TabBar(selected: vm.tab) { vm.tab = $0 }
+                Spacer().frame(height: 18)
+            }
+        }
+    }
+
+    private func subtitle(_ track: Track) -> String {
+        [track.artist, track.album].filter { !$0.isBlank }.joined(separator: " · ")
+    }
+
+    private func rows(_ list: [Track]) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(Array(list.enumerated()), id: \.element.id) { i, track in
+                TrackRow(
+                    index: i,
+                    track: track,
+                    subtitle: subtitle(track),
+                    playing: vm.currentId == track.id,
+                    animate: vm.isPlaying,
+                    showDivider: i > 0,
+                    coverUrl: .some(vm.api.coverUrl(track.imageId, size: 160)),
+                    downloaded: vm.offline.done.contains(track.id),
+                    onMore: vm.offline.isOffline ? nil : { onMore(track) },
+                    onClick: { vm.play(list, i) }
+                )
+            }
+        }
+    }
+
+    @ViewBuilder private var results: some View {
+        rows(vm.results)
+        if vm.results.isEmpty { EmptyText(S.noResults) }
+    }
+
+    @ViewBuilder private var songs: some View {
+        let enabled = !vm.songs.isEmpty
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 14) {
+                TintedButton(text: S.play, icon: "play.fill", enabled: enabled) { vm.play(vm.songs, 0, shuffleOn: false) }
+                TintedButton(text: S.shuffle, icon: "shuffle", enabled: enabled) {
+                    vm.play(vm.songs, Int.random(in: 0..<vm.songs.count), shuffleOn: true)
+                }
+            }
+            Spacer().frame(height: 12)
+            Text(S.songs(vm.songs.count)).font(.system(size: 13)).foregroundStyle(Palette.textSecondary)
+        }
+        .padding(.bottom, 10)
+        rows(vm.songs)
+    }
+
+    @ViewBuilder private func grid(_ items: [Playlist], cover: @escaping (Playlist) -> URL?) -> some View {
+        LazyVGrid(columns: columns, spacing: 0) {
+            ForEach(items) { item in
+                PlaylistCard(playlist: item, coverUrl: cover(item)) { vm.openPlaylist(item) }
+            }
+        }
+        if items.isEmpty && vm.homeLoaded {
+            EmptyText(vm.homeError ?? (vm.offline.isOffline ? S.offlineEmpty : S.loading))
+        }
+    }
+
+    @ViewBuilder private var playlists: some View {
+        LazyVGrid(columns: columns, spacing: 0) {
+            if !vm.offline.isOffline { NewPlaylistCard(onClick: onCreate) }
+            ForEach(vm.playlists) { playlist in
+                PlaylistCard(playlist: playlist, coverUrl: vm.api.coverUrl(playlist)) { vm.openPlaylist(playlist) }
+            }
+        }
+        if vm.playlists.isEmpty && vm.homeLoaded {
+            VStack(spacing: 0) {
+                EmptyText(vm.homeError ?? (vm.offline.isOffline ? S.offlineEmpty : S.noPlaylists))
+                if vm.homeError != nil {
+                    Button { vm.loadHome() } label: {
+                        Text(S.retry).font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.accent).padding(12)
+                    }
+                    .buttonStyle(Bounce())
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+private struct PlaylistCard: View {
+    @Environment(AppModel.self) private var vm
+    let playlist: Playlist
+    let coverUrl: URL?
+    let onClick: () -> Void
+
+    var body: some View {
+        Button(action: onClick) {
+            VStack(alignment: .leading, spacing: 0) {
+                if playlist.kind == .genre {
+                    GenreArtwork(urls: playlist.covers.map { vm.api.coverUrl($0, size: 300) }, seed: playlist.title)
+                } else {
+                    Artwork(url: coverUrl, seed: playlist.title)
+                }
+                Spacer().frame(height: 8)
+                Text(playlist.kind == .genre ? S.genre(playlist.title) : playlist.title)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Palette.textPrimary)
+                    .lineLimit(1)
+                Text(playlist.artist.ifBlank(S.songs(playlist.trackCount)))
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.textSecondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(Bounce())
+    }
+}
+
+private struct NewPlaylistCard: View {
+    let onClick: () -> Void
+
+    var body: some View {
+        Button(action: onClick) {
+            VStack(alignment: .leading, spacing: 0) {
+                Palette.elevated
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay { Image(systemName: "plus").font(.system(size: 40, weight: .medium)).foregroundStyle(Palette.accent) }
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Spacer().frame(height: 8)
+                Text(S.newList).font(.system(size: 15, weight: .medium)).foregroundStyle(Palette.accent)
+                Text(" ").font(.system(size: 13))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(Bounce())
+    }
+}
+
+// MARK: - Çalma listesinin içi
+
+struct DetailScreen: View {
+    @Environment(AppModel.self) private var vm
+    let bottomPad: CGFloat
+    let onMore: (Track) -> Void
+    @State private var confirmDelete = false
+    @State private var searching = false
+    @State private var query = ""
+    @State private var sorting = false
+    @State private var renaming = false
+
+    private func stopSearch() {
+        searching = false
+        query = ""
+    }
+
+    var body: some View {
+        let header = vm.header
+        let tracks = vm.tracks
+        let isPlaylist = header?.kind == .playlist
+        // Ekranda görünen ve çalınan: sıralanmış, aramayla süzülmüş parçalar
+        let shown = tracks?.sortedFor(vm.sort).filter { $0.matches(query) }
+
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    BackButton(title: S.tab(vm.tab)) { vm.closePlaylist() }.offset(x: -4)
+                    Spacer()
+                    if let header, let tracks { DownloadButton(list: header, tracks: tracks) }
+                    if header?.kind != .album, tracks?.isEmpty == false {
+                        NavIcon(icon: "magnifyingglass", label: S.search) {
+                            if searching { stopSearch() } else { searching = true }
+                        }
+                        NavIcon(icon: "arrow.up.arrow.down", label: S.sortTitle) { sorting = true }
+                    }
+                }
+                .frame(height: 44)
+                .padding(.top, 6)
+
+                if searching {
+                    SearchField(value: query, autoFocus: true) { query = $0 }.padding(.top, 6).padding(.bottom, 8)
+                }
+
+                // Aramada kapak gizlenir; sonuçlar klavyenin üstünde kalsın.
+                if let header, !searching {
+                    hero(header, tracks: tracks, shown: shown, isPlaylist: isPlaylist)
+                }
+
+                if let tracks, let shown {
+                    if tracks.isEmpty {
+                        EmptyText(vm.offline.isOffline ? S.offlineEmpty : S.emptyPlaylist)
+                        if isPlaylist && !vm.offline.isOffline {
+                            TintedButton(text: S.addSongs, icon: "plus") { vm.adderOpen = true }
+                        }
+                    } else if shown.isEmpty {
+                        EmptyText(S.noResults)
+                    } else {
+                        ForEach(Array(shown.enumerated()), id: \.offset) { i, track in
+                            TrackRow(
+                                index: i,
+                                track: track,
+                                subtitle: track.artist,
+                                playing: vm.currentId == track.id,
+                                animate: vm.isPlaying,
+                                showDivider: i > 0,
+                                coverUrl: header?.kind != .album ? .some(vm.api.coverUrl(track.imageId, size: 160)) : nil,
+                                downloaded: vm.offline.done.contains(track.id),
+                                onMore: vm.offline.isOffline ? nil : { onMore(track) },
+                                onClick: { vm.play(shown, i) }
+                            )
+                        }
+                    }
+                } else {
+                    ProgressView().tint(Palette.textSecondary).padding(.top, 24)
+                }
+
+                if isPlaylist && tracks != nil && !searching && !vm.offline.isOffline {
+                    Button { confirmDelete = true } label: {
+                        Text(S.deletePlaylist).font(.system(size: 15)).foregroundStyle(Palette.accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(14)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 24)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, bottomPad)
+        }
+        .scrollDismissesKeyboard(.immediately)
+        .background(Palette.bg.ignoresSafeArea())
+        .sheet(isPresented: $sorting) {
+            SortSheet(selected: vm.sort) { sort in
+                vm.chooseSort(sort)
+                sorting = false
+            }
+        }
+        .nameDialog(isPresented: $renaming, title: S.rename, confirm: S.save, initial: header?.title ?? "") { name in
+            if let header = vm.header { vm.renamePlaylist(header, name) }
+        }
+        .alert(S.deleteQuestion(header?.title ?? ""), isPresented: $confirmDelete) {
+            Button(S.cancel, role: .cancel) {}
+            Button(S.delete, role: .destructive) {
+                if let header = vm.header { vm.deletePlaylist(header) }
+            }
+        } message: {
+            Text(S.deleteWarning)
+        }
+    }
+
+    @ViewBuilder
+    private func hero(_ header: Playlist, tracks: [Track]?, shown: [Track]?, isPlaylist: Bool) -> some View {
+        VStack(spacing: 0) {
+            Group {
+                if header.kind == .genre {
+                    GenreArtwork(urls: header.covers.map { vm.api.coverUrl($0, size: 300) }, seed: header.title, corner: 12)
+                } else {
+                    Artwork(url: vm.api.coverUrl(header), seed: header.title, corner: 12)
+                }
+            }
+            .containerRelativeFrame(.horizontal) { width, _ in min(260, (width - 40) * 0.62) }
+            Spacer().frame(height: 18)
+            let canRename = isPlaylist && !vm.offline.isOffline
+            Button { renaming = true } label: {
+                HStack(spacing: 0) {
+                    // Kalem kadar boşluk solda da dursun ki ad ortada kalsın.
+                    if canRename { Spacer().frame(width: 26) }
+                    Text(header.kind == .genre ? S.genre(header.title) : header.title)
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(Palette.textPrimary)
+                        .multilineTextAlignment(.center)
+                    if canRename {
+                        Spacer().frame(width: 8)
+                        Image(systemName: "pencil").font(.system(size: 16, weight: .semibold)).foregroundStyle(Palette.accent)
+                            .frame(width: 18)
+                            .accessibilityLabel(S.rename)
+                    }
+                }
+            }
+            .buttonStyle(Bounce())
+            .disabled(!canRename)
+            if !header.artist.isBlank {
+                Text(header.artist).font(.system(size: 17)).foregroundStyle(Palette.accent).multilineTextAlignment(.center)
+            }
+            Spacer().frame(height: 2)
+            let count = tracks?.count ?? header.trackCount
+            let minutes = Int((header.duration / 60).rounded())
+            Text("\(S.songs(count)) · \(S.length(minutes))").font(.system(size: 15)).foregroundStyle(Palette.textSecondary)
+            DownloadStatus(listId: header.id)
+            Spacer().frame(height: 18)
+            let enabled = shown?.isEmpty == false
+            HStack(spacing: 14) {
+                TintedButton(text: S.play, icon: "play.fill", enabled: enabled) {
+                    if let shown { vm.play(shown, 0, shuffleOn: false) }
+                }
+                TintedButton(text: S.shuffle, icon: "shuffle", enabled: enabled) {
+                    if let shown, !shown.isEmpty { vm.play(shown, Int.random(in: 0..<shown.count), shuffleOn: true) }
+                }
+            }
+            .frame(maxWidth: 420)
+            if isPlaylist && tracks?.isEmpty == false && !vm.offline.isOffline {
+                Spacer().frame(height: 12)
+                TintedButton(text: S.addSongs, icon: "plus") { vm.adderOpen = true }.frame(maxWidth: 420)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 8)
+        .padding(.bottom, 22)
+    }
+}
+
+private struct SortSheet: View {
+    let selected: Sort
+    let onSelect: (Sort) -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(S.sortTitle).font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.textPrimary)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+                ForEach(Sort.allCases, id: \.self) { sort in
+                    Button { onSelect(sort) } label: {
+                        HStack {
+                            Text(S.sort(sort)).font(.system(size: 17)).foregroundStyle(sort == selected ? Palette.accent : Palette.textPrimary)
+                            Spacer()
+                            if sort == selected {
+                                Image(systemName: "checkmark").font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.accent)
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.top, 24)
+            .padding(.bottom, 24)
+        }
+        .oxituneSheet()
+    }
+}

@@ -1,0 +1,118 @@
+import json, re, struct, zlib, math, wave, os, sys, subprocess, uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+AUDIO = os.path.join(HERE, "tone.m4a")
+SECONDS = 20
+if not os.path.exists(AUDIO):
+    wav = os.path.join(HERE, "tone.wav")
+    with wave.open(wav, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(44100)
+        frames = bytearray()
+        for i in range(44100 * SECONDS):
+            f = 330 if (i // 22050) % 2 == 0 else 440
+            frames += struct.pack("<h", int(9000 * math.sin(2 * math.pi * f * i / 44100)))
+        w.writeframes(bytes(frames))
+    subprocess.run(["/usr/bin/afconvert", "-f", "m4af", "-d", "aac", wav, AUDIO], check=True)
+
+def png(rgb, n=240):
+    row = b"\x00" + bytes(rgb) * n
+    raw = row * n
+    def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+
+TICKS = SECONDS * 10_000_000
+ALBUMS = [("a1", "Gece Yolculuğu", "Ilgaz Deniz", (40, 90, 200)), ("a2", "Şehir Işıkları", "Ada Öz", (200, 80, 60)), ("a3", "İlk Kayıtlar", "Çeşitli", (60, 160, 90))]
+NAMES = ["Işık", "Şarkı Bir", "Çınar", "İstasyon", "Öykü", "Ümit", "Gölge", "Yağmur", "Sabah", "Deniz", "Rüzgâr", "Akşam"]
+GENRES = ["Rock", "Pop", "Rock", "", "Pop", "Rock", "Caz", "Pop", "Rock", "", "Caz", "Rock"]
+ARTISTS = ["Ilgaz Deniz", "Ilgaz Deniz", "Ada Öz", "Ada Öz", "Ada Öz", "Kuzey Ay", "Kuzey Ay", "Mira Su", "Mira Su", "Ilgaz Deniz", "Efe Can", "Efe Can"]
+TRACKS = []
+for i, name in enumerate(NAMES):
+    al = ALBUMS[i % 3]
+    TRACKS.append({"Id": "t%02d" % i, "Name": name, "Type": "Audio", "Artists": [ARTISTS[i]], "AlbumArtist": al[2], "Album": al[1], "AlbumId": al[0],
+                   "AlbumPrimaryImageTag": "x", "ImageTags": {}, "RunTimeTicks": TICKS, "Genres": [GENRES[i]] if GENRES[i] else []})
+BYID = {t["Id"]: t for t in TRACKS}
+PLAYLISTS = {"p1": {"Name": "Sabah Listesi", "items": [("e1", "t00"), ("e2", "t03"), ("e3", "t07"), ("e4", "t08")]},
+             "p2": {"Name": "Yol", "items": [("e5", "t05"), ("e6", "t11")]}}
+TOKEN = "mocktoken"
+LOG = open(os.path.join(HERE, "requests.log"), "a")
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def send(self, code, obj=None, raw=None, ctype="application/json"):
+        body = raw if raw is not None else json.dumps(obj if obj is not None else {}).encode()
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        if self.command != "HEAD": self.wfile.write(body)
+    def authed(self, q):
+        h = self.headers.get("Authorization", "")
+        return ('Token="%s"' % TOKEN) in h, q.get("api_key", [""])[0] == TOKEN
+    def handle_any(self):
+        u = urlparse(self.path); q = parse_qs(u.query); p = u.path
+        n = int(self.headers.get("Content-Length") or 0); body = self.rfile.read(n) if n else b""
+        hdr, key = self.authed(q)
+        LOG.write("%s %s auth_header=%s api_key=%s device=%s range=%s\n" % (self.command, self.path.replace(TOKEN, "<token>"), hdr, key, 'Device="iOS"' in self.headers.get("Authorization", ""), self.headers.get("Range"))); LOG.flush()
+        if p == "/System/Info/Public": return self.send(200, {"ServerName": "mock"})
+        if p == "/Users/AuthenticateByName":
+            d = json.loads(body or b"{}")
+            if not d.get("Pw"): return self.send(401)
+            return self.send(200, {"AccessToken": TOKEN, "User": {"Id": "u1", "Name": d.get("Username", "")}})
+        if not (hdr or key): return self.send(401)
+        if p == "/Sessions/Logout": return self.send(204, raw=b"")
+        m = re.match(r"^/Items/([^/]+)/Images/Primary$", p)
+        if m:
+            i = m.group(1)
+            for al in ALBUMS:
+                if al[0] == i: return self.send(200, raw=png(al[3]), ctype="image/png")
+            return self.send(404)
+        m = re.match(r"^/Audio/([^/]+)/(universal|stream|stream\.mp3)$", p)
+        if m:
+            data = open(AUDIO, "rb").read(); rng = self.headers.get("Range")
+            if rng:
+                a, b = re.match(r"bytes=(\d*)-(\d*)", rng).groups(); a = int(a or 0); b = int(b) if b else len(data) - 1
+                part = data[a:b + 1]
+                self.send_response(206); self.send_header("Content-Type", "audio/mp4"); self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (a, b, len(data))); self.send_header("Content-Length", str(len(part))); self.end_headers(); self.wfile.write(part); return
+            self.send_response(200); self.send_header("Content-Type", "audio/mp4"); self.send_header("Accept-Ranges", "bytes"); self.send_header("Content-Length", str(len(data))); self.end_headers()
+            if self.command != "HEAD": self.wfile.write(data)
+            return
+        m = re.match(r"^/Playlists/([^/]+)/Items$", p)
+        if m:
+            pl = PLAYLISTS.get(m.group(1))
+            if not pl: return self.send(404)
+            if self.command == "GET":
+                return self.send(200, {"Items": [dict(BYID[t], PlaylistItemId=e) for e, t in pl["items"]]})
+            if self.command == "POST":
+                for t in q.get("ids", [""])[0].split(","):
+                    if t in BYID: pl["items"].append((uuid.uuid4().hex, t))
+                return self.send(204, raw=b"")
+            if self.command == "DELETE":
+                gone = q.get("entryIds", [""])[0].split(",")
+                pl["items"] = [x for x in pl["items"] if x[0] not in gone]
+                return self.send(204, raw=b"")
+        if p == "/Playlists" and self.command == "POST":
+            d = json.loads(body); i = "p" + uuid.uuid4().hex[:6]
+            PLAYLISTS[i] = {"Name": d["Name"], "items": [(uuid.uuid4().hex, t) for t in d.get("Ids", []) if t in BYID]}
+            return self.send(200, {"Id": i})
+        m = re.match(r"^/Playlists/([^/]+)$", p)
+        if m and self.command == "POST":
+            PLAYLISTS[m.group(1)]["Name"] = json.loads(body)["Name"]; return self.send(204, raw=b"")
+        m = re.match(r"^/Items/([^/]+)$", p)
+        if m and self.command == "DELETE":
+            PLAYLISTS.pop(m.group(1), None); return self.send(204, raw=b"")
+        if p == "/Items":
+            kind = q.get("includeItemTypes", [""])[0]
+            if kind == "Playlist":
+                return self.send(200, {"Items": [{"Id": i, "Name": pl["Name"], "ChildCount": len(pl["items"]), "RunTimeTicks": TICKS * len(pl["items"]), "ImageTags": {}} for i, pl in PLAYLISTS.items()]})
+            if kind == "MusicAlbum":
+                return self.send(200, {"Items": [{"Id": a[0], "Name": a[1], "AlbumArtist": a[2], "ChildCount": 4, "RunTimeTicks": TICKS * 4} for a in ALBUMS]})
+            items = sorted(TRACKS, key=lambda t: t["Name"])
+            if "parentId" in q: items = [t for t in items if t["AlbumId"] == q["parentId"][0]]
+            if "searchTerm" in q: items = [t for t in items if q["searchTerm"][0].lower() in (t["Name"] + " " + t["Artists"][0]).lower()]
+            if q.get("limit", [""])[0] == "0": return self.send(200, {"Items": [], "TotalRecordCount": len(items)})
+            return self.send(200, {"Items": items, "TotalRecordCount": len(items)})
+        self.send(404)
+    do_GET = do_POST = do_DELETE = do_HEAD = handle_any
+
+ThreadingHTTPServer(("127.0.0.1", 8099), H).serve_forever()

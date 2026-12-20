@@ -1,0 +1,607 @@
+import Foundation
+import Observation
+
+enum Session { case loading, loggedOut, loggedIn }
+
+enum Tab: Int, CaseIterable { case playlists, albums, songs, genres }
+
+/// Bütün uygulama durumu (Android'deki MainViewModel karşılığı).
+@MainActor
+@Observable
+final class AppModel {
+    @ObservationIgnored let prefs: Prefs
+    @ObservationIgnored let api: Api
+    let offline: Offline
+    let player: Player
+    @ObservationIgnored private(set) var upload: Upload!
+
+    func openUpload() {
+        if offline.isOffline { toast(S.needsConnection) } else { upload.open() }
+    }
+
+    // MARK: Oturum
+    private(set) var session = Session.loading
+    private(set) var username: String
+    private(set) var server: String
+    private(set) var loginBusy = false
+    private(set) var loginError: String?
+    private(set) var loginErrorTick = 0 // her hatada artar; sallanma animasyonunu tetikler
+
+    // MARK: Kitaplık
+    private(set) var playlists: [Playlist] = []
+    private(set) var albums: [Playlist] = []
+    private(set) var songs: [Track] = []
+    private(set) var genres: [Playlist] = []
+    var tab = Tab.playlists
+    var settingsOpen = false
+    var adderOpen = false // açık listeye şarkı ekleme ekranı
+    private(set) var adding: Set<String> = [] // sunucuya eklenmekte olan parçalar
+    private(set) var sort = Sort.listOrder
+    var serverInUse: String { api.base }
+    private(set) var homeError: String?
+    private(set) var homeLoaded = false
+    private(set) var openId: String?
+    private(set) var header: Playlist?
+    private(set) var tracks: [Track]? // nil = yükleniyor
+    private(set) var query = ""
+    private(set) var results: [Track] = []
+
+    // MARK: Çalar
+    var nowOpen = false
+    var hasTrack: Bool { player.current != nil }
+    var currentId: String? { player.current?.id }
+    var isPlaying: Bool { player.isPlaying }
+
+    // MARK: Kısa bildirim (Toast karşılığı)
+    private(set) var toastText: String?
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+
+    @ObservationIgnored var foreground = true
+    @ObservationIgnored private var libraryLoadedAt = 0.0
+    @ObservationIgnored private var addChain: Task<Void, Never>?
+    @ObservationIgnored private var searchJob: Task<Void, Never>?
+    @ObservationIgnored private var reconnecting = false
+
+    private static let other = "Other" // türü bilinmeyen parçalar; ekranda S.genre ile çevrilir
+
+    init() {
+        let prefs = Prefs()
+        #if DEBUG
+        // Arayüz denemeleri için: sahte sunucuda parola yazmadan oturum kurar. Yayın derlemesinde yoktur.
+        let env = ProcessInfo.processInfo.environment
+        if let token = env["OXITUNE_TEST_TOKEN"] {
+            prefs.token = token
+            prefs.userId = env["OXITUNE_TEST_USER"] ?? "u1"
+            prefs.username = env["OXITUNE_TEST_NAME"] ?? "deneme"
+            if let server = env["OXITUNE_TEST_SERVER"] { prefs.server = server }
+        }
+        #endif
+        // Belirteç Anahtar Zinciri'nde uygulama silinse de kalabilir; sunucu adresi yoksa oturum da yoktur.
+        if prefs.server.isEmpty { prefs.token = nil }
+        S.language = prefs.language
+        let api = Api(prefs: prefs)
+        let offline = Offline(api: api, prefs: prefs)
+        api.offline = offline
+        self.prefs = prefs
+        self.api = api
+        self.offline = offline
+        player = Player(api: api)
+        username = prefs.username
+        server = prefs.server
+        quality = prefs.quality
+        wifiOnly = prefs.wifiOnly
+        ImageLoader.shared.authHeader = { [api] url in api.authHeader(for: url) }
+        upload = Upload(api: api) { [weak self] in try? await self?.refresh() }
+
+        // Bağlantı kesilince ya da gelince beklemeden geçiş yap.
+        Net.shared.onLost = { [weak self] in
+            Task {
+                try? await Task.sleep(for: .milliseconds(1500)) // Wi-Fi'dan mobil veriye geçişte kısa boşluk olur
+                guard let self, !self.offline.hasNetwork() else { return }
+                self.goOffline()
+            }
+        }
+        Net.shared.onAvailable = { [weak self] in
+            Task {
+                try? await Task.sleep(for: .milliseconds(1000))
+                guard let self, self.foreground else { return }
+                await self.reconnect()
+            }
+        }
+
+        Task {
+            try? await Task.sleep(for: .milliseconds(600)) // açılış animasyonu görünsün
+            if prefs.token == nil || prefs.userId.isBlank {
+                session = .loggedOut
+            } else {
+                session = .loggedIn
+                loadHome()
+            }
+        }
+        // Jellyfin kitaplığı değişince (klasöre müzik atılınca) ekranı yenile.
+        Task {
+            while true {
+                try? await Task.sleep(for: .seconds(8))
+                if !foreground || session != .loggedIn || !homeLoaded { continue }
+                if self.offline.isOffline {
+                    await reconnect()
+                    continue
+                }
+                do {
+                    try await refresh()
+                    self.offline.startIfNeeded()
+                } catch let e as ApiError {
+                    if e.code == 0 { goOffline() } else { handle(e) }
+                } catch {}
+            }
+        }
+    }
+
+    // MARK: - Çevrimdışı
+
+    /// Sunucuya ulaşılamıyor: kitaplığın yerine inmiş olanları göster.
+    private func goOffline() {
+        if session != .loggedIn || offline.isOffline { return }
+        offline.isOffline = true
+        adderOpen = false
+        homeError = nil
+        playlists = offline.playlists()
+        albums = offline.albums()
+        showSongs(offline.songs())
+        homeLoaded = true
+        onQueryChange(query)
+        guard let open = header, open.id == openId else { return }
+        if let here = (playlists + albums + genres).first(where: { $0.id == open.id }) ?? offline.saved(open.id)?.list {
+            openPlaylist(here)
+        } else {
+            openId = nil
+        }
+    }
+
+    private func reconnect() async {
+        if !offline.isOffline || reconnecting || !offline.hasNetwork() { return }
+        reconnecting = true
+        defer { reconnecting = false }
+        if await api.reachable() { loadHome() }
+    }
+
+    // MARK: - İndirme
+
+    private(set) var quality: Quality
+    private(set) var wifiOnly: Bool
+
+    func chooseQuality(_ value: Quality) {
+        quality = value
+        prefs.quality = value
+    }
+
+    func chooseWifiOnly(_ value: Bool) {
+        wifiOnly = value
+        prefs.wifiOnly = value
+        offline.startIfNeeded()
+    }
+
+    func download(_ list: Playlist, _ content: [Track], _ quality: Quality) {
+        chooseQuality(quality)
+        offline.retry()
+        offline.save(list, content, quality)
+        offline.startIfNeeded()
+    }
+
+    func retryDownloads() {
+        offline.retry()
+        offline.startIfNeeded()
+    }
+
+    func removeDownload(_ list: Playlist) {
+        offline.remove(list.id)
+        refreshOfflineView()
+    }
+
+    func removeAllDownloads() {
+        offline.removeAll()
+        refreshOfflineView()
+    }
+
+    private func refreshOfflineView() {
+        if !offline.isOffline { return }
+        offline.isOffline = false
+        goOffline()
+    }
+
+    /// İndirilen listelere sonradan eklenen şarkıları da indirir, çıkarılanları siler.
+    private func syncDownloads() async throws {
+        for saved in offline.lists {
+            let found: Playlist?
+            switch saved.list.kind {
+            case .playlist: found = playlists.first { $0.id == saved.list.id }
+            case .album: found = albums.first { $0.id == saved.list.id }
+            case .genre: found = genres.first { $0.id == saved.list.id }
+            }
+            guard let list = found else { continue }
+            let content = list.kind == .genre ? genreTracks(list) : try await api.tracks(list)
+            // Boş yanıt büyük ihtimalle süren bir taramadır; indirilenleri silme.
+            if !content.isEmpty && offline.saved(list.id) != nil { offline.save(list, content, saved.quality) }
+        }
+        offline.startIfNeeded()
+    }
+
+    private func genreTracks(_ genre: Playlist) -> [Track] {
+        songs.filter { $0.genre.ifBlank(Self.other) == genre.title }
+    }
+
+    /// Çalma listelerini, parça sayısı değiştiyse albümleri ve şarkıları da yeniler.
+    private func refresh() async throws {
+        let latest = try await api.playlists()
+        let changed = latest != playlists
+        if changed {
+            playlists = latest
+            homeError = nil
+            if let open = header, open.id == openId, open.kind == .playlist {
+                if let now = latest.first(where: { $0.id == open.id }) { loadPlaylist(now) } else { openId = nil }
+            }
+        }
+        // Süresi 0 olan parça, Jellyfin'in henüz etiketlerini okumadığı parçadır; tarama bitene kadar ara ara yenile.
+        let now = ProcessInfo.processInfo.systemUptime
+        let scanning = songs.contains { $0.duration == 0 } && now - libraryLoadedAt > 45
+        let count = scanning ? 0 : try await api.trackCount()
+        if scanning || count != songs.count {
+            showSongs(try await api.allTracks())
+            albums = try await api.albums()
+            libraryLoadedAt = now
+            if !query.isBlank { await runSearch(query) }
+            try await syncDownloads()
+        } else if changed {
+            try await syncDownloads()
+        }
+    }
+
+    // MARK: - Oturum
+
+    func login(_ user: String, _ password: String, _ serverUrl: String) {
+        if loginBusy { return }
+        if user.isBlank || password.isEmpty {
+            failLogin(S.enterCredentials)
+            return
+        }
+        if serverUrl.isBlank {
+            failLogin(S.enterServer)
+            return
+        }
+        loginBusy = true
+        loginError = nil
+        Task {
+            defer { loginBusy = false }
+            do {
+                prefs.server = normalizeServer(serverUrl)
+                server = prefs.server
+                api.forgetServer()
+                prefs.token = nil
+                let (token, userId, name) = try await api.login(user.trimmed, password)
+                prefs.token = token
+                prefs.userId = userId
+                prefs.username = name
+                username = name
+                session = .loggedIn
+                loadHome()
+            } catch let e as ApiError {
+                failLogin(e.message.isEmpty ? S.signInFailed : e.message)
+            } catch {
+                failLogin(S.signInFailed)
+            }
+        }
+    }
+
+    private func failLogin(_ message: String) {
+        loginError = message
+        loginErrorTick += 1
+    }
+
+    private func normalizeServer(_ input: String) -> String {
+        var s = input.trimmed
+        while s.hasSuffix("/") { s.removeLast() }
+        if s.isEmpty { return "" }
+        if s.hasPrefix("http://") || s.hasPrefix("https://") { return s }
+        return "http://\(s)"
+    }
+
+    func logout() {
+        // Belirteç silinmeden önce istek hazırlansın diye çıkış isteği hemen başlatılır.
+        let api = api
+        let header = api.authHeader()
+        Task { await api.logoutQuietly(header) }
+        clearSession()
+    }
+
+    private func clearSession() {
+        player.clear()
+        prefs.token = nil
+        nowOpen = false
+        openId = nil
+        playlists = []
+        albums = []
+        songs = []
+        genres = []
+        settingsOpen = false
+        upload.close()
+        adderOpen = false
+        tab = .playlists
+        homeLoaded = false
+        query = ""
+        results = []
+        offline.isOffline = false
+        session = .loggedOut
+    }
+
+    /// 401 gelirse oturum düşmüştür; giriş ekranına dön.
+    @discardableResult
+    private func handle(_ e: ApiError) -> String? {
+        if e.code == 401 {
+            clearSession()
+            return nil
+        }
+        return e.message
+    }
+
+    // MARK: - Kitaplık
+
+    func loadHome() {
+        Task {
+            if !offline.hasNetwork() {
+                goOffline()
+                return
+            }
+            do {
+                let latest = try await api.playlists()
+                let wasOffline = offline.isOffline
+                offline.isOffline = false
+                playlists = latest
+                homeLoaded = true
+                homeError = nil
+                showSongs(try await api.allTracks())
+                albums = try await api.albums()
+                libraryLoadedAt = ProcessInfo.processInfo.systemUptime
+                if wasOffline {
+                    onQueryChange(query)
+                    if let open = header, open.id == openId {
+                        openPlaylist((playlists + albums + genres).first { $0.id == open.id } ?? open)
+                    }
+                }
+                try await syncDownloads()
+            } catch let e as ApiError {
+                if e.code == 0 { goOffline() } else { homeError = handle(e) }
+            } catch {}
+            homeLoaded = true
+        }
+    }
+
+    /// Şarkıları gösterir ve türleri onlardan çıkarır: en kalabalık tür başta, belirsizler sonda.
+    private func showSongs(_ list: [Track]) {
+        songs = list
+        var names: [String] = []
+        var groups: [String: [Track]] = [:]
+        for track in list {
+            let name = track.genre.ifBlank(Self.other)
+            if groups[name] == nil { names.append(name) }
+            groups[name, default: []].append(track)
+        }
+        genres = names.map { name -> Playlist in
+            let tracks = groups[name] ?? []
+            var artists = Set<String>()
+            var covers: [String] = []
+            for t in tracks where covers.count < 4 && artists.insert(t.artist).inserted { covers.append(t.imageId) }
+            return Playlist(
+                id: "genre:\(name)",
+                title: name,
+                trackCount: tracks.count,
+                duration: tracks.reduce(0) { $0 + $1.duration },
+                kind: .genre,
+                covers: covers
+            )
+        }.stableSorted({ ($0.title == Self.other ? 1 : 0, -$0.trackCount) }, by: { $0 < $1 })
+    }
+
+    func chooseLanguage(_ language: Language) {
+        prefs.language = language
+        S.language = language
+    }
+
+    func openPlaylist(_ playlist: Playlist) {
+        header = playlist
+        openId = playlist.id
+        sort = prefs.sortOf(playlist.id)
+        if playlist.kind == .genre {
+            tracks = genreTracks(playlist)
+            return
+        }
+        tracks = nil
+        loadPlaylist(playlist)
+    }
+
+    private func loadPlaylist(_ playlist: Playlist) {
+        let id = playlist.id
+        Task {
+            do {
+                let list = offline.isOffline ? offline.tracksOf(playlist) : try await api.tracks(playlist)
+                if openId == id {
+                    var copy = playlist
+                    copy.trackCount = list.count
+                    copy.duration = list.reduce(0) { $0 + $1.duration }
+                    header = copy
+                    tracks = list
+                }
+            } catch let e as ApiError {
+                if e.code == 0 {
+                    goOffline()
+                    return
+                }
+                handle(e)
+                if openId == id {
+                    if e.code == 404 { openId = nil } else if tracks == nil { tracks = [] }
+                }
+            } catch {}
+        }
+    }
+
+    func closePlaylist() {
+        openId = nil
+        adderOpen = false
+    }
+
+    func chooseSort(_ value: Sort) {
+        sort = value
+        if let openId { prefs.saveSort(openId, value) }
+    }
+
+    /// Ekleme ekranında içine girilen türün ya da listenin parçaları.
+    func tracksOf(_ playlist: Playlist) async -> [Track] {
+        if playlist.kind == .genre { return genreTracks(playlist) }
+        do {
+            return try await api.tracks(playlist)
+        } catch let e as ApiError {
+            if let message = handle(e) { toast(message) }
+        } catch {}
+        return []
+    }
+
+    /// Parçayı açık listeye ekler; zaten listedeyse bir şey yapmaz.
+    func addToOpen(_ track: Track) {
+        guard let list = header, list.id == openId, list.kind == .playlist, let current = tracks else { return }
+        if adding.contains(track.id) || current.contains(where: { $0.id == track.id }) { return }
+        adding.insert(track.id)
+        // Art arda dokunuşlarda parçalar sırayla eklensin.
+        let previous = addChain
+        addChain = Task {
+            await previous?.value
+            do {
+                try await api.addToPlaylist(list.id, track.id)
+                let latest = try await api.tracks(list)
+                if openId == list.id {
+                    tracks = latest
+                    var copy = header ?? list
+                    copy.trackCount = latest.count
+                    copy.duration = latest.reduce(0) { $0 + $1.duration }
+                    header = copy
+                }
+            } catch let e as ApiError {
+                if let message = handle(e) { toast(message) }
+            } catch {}
+            adding.remove(track.id)
+        }
+    }
+
+    // MARK: - Çalma listesi düzenleme
+
+    /// İşi yapar, listeleri yeniler ve sonucu kısa bir bildirimle söyler.
+    private func edit(_ done: String, _ action: @escaping () async throws -> Void) {
+        Task {
+            do {
+                try await action()
+                toast(done)
+                try await refresh()
+            } catch let e as ApiError {
+                if let message = handle(e) { toast(message) }
+            } catch {}
+        }
+    }
+
+    func toast(_ text: String) {
+        guard !text.isEmpty else { return }
+        toastText = text
+        toastTask?.cancel()
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { toastText = nil }
+        }
+    }
+
+    func createPlaylist(_ name: String, _ track: Track?) {
+        let clean = name.trimmed
+        if clean.isEmpty { return }
+        edit(S.created(clean)) { [api] in try await api.createPlaylist(clean, track?.id) }
+    }
+
+    func addToPlaylist(_ playlist: Playlist, _ track: Track) {
+        Task {
+            do {
+                if try await api.tracks(playlist).contains(where: { $0.id == track.id }) {
+                    toast(S.alreadyIn(playlist.title))
+                } else {
+                    edit(S.addedTo(playlist.title)) { [api] in try await api.addToPlaylist(playlist.id, track.id) }
+                }
+            } catch let e as ApiError {
+                if let message = handle(e) { toast(message) }
+            } catch {}
+        }
+    }
+
+    func removeFromPlaylist(_ playlist: Playlist, _ track: Track) {
+        edit(S.removed) { [self] in
+            try await api.removeFromPlaylist(playlist.id, track.entryId)
+            if openId == playlist.id { tracks = tracks?.filter { $0.entryId != track.entryId } }
+        }
+    }
+
+    func renamePlaylist(_ playlist: Playlist, _ name: String) {
+        let clean = name.trimmed
+        if clean.isEmpty || clean == playlist.title { return }
+        edit(S.renamed(clean)) { [self] in
+            try await api.renamePlaylist(playlist.id, clean)
+            if openId == playlist.id { header?.title = clean }
+        }
+    }
+
+    func deletePlaylist(_ playlist: Playlist) {
+        edit(S.deleted(playlist.title)) { [self] in
+            try await api.deletePlaylist(playlist)
+            offline.remove(playlist.id)
+            if openId == playlist.id { openId = nil }
+        }
+    }
+
+    func onQueryChange(_ value: String) {
+        query = value
+        searchJob?.cancel()
+        if value.isBlank {
+            results = []
+            return
+        }
+        searchJob = Task {
+            try? await Task.sleep(for: .milliseconds(220))
+            if Task.isCancelled { return }
+            await runSearch(value)
+        }
+    }
+
+    private func runSearch(_ value: String) async {
+        if offline.isOffline {
+            results = songs.filter { $0.matches(value) }
+            return
+        }
+        do {
+            let found = try await api.search(value.trimmed)
+            if query == value { results = found }
+        } catch let e as ApiError {
+            handle(e)
+        } catch {}
+    }
+
+    // MARK: - Çalar
+
+    func play(_ list: [Track], _ index: Int, shuffleOn: Bool? = nil) {
+        player.play(list, index, shuffleOn: shuffleOn)
+    }
+}
+
+extension Api {
+    /// Çıkışta sunucudaki oturumu kapatır; belirteç o sırada silinmiş olacağı için başlık dışarıdan verilir.
+    func logoutQuietly(_ header: String) async {
+        guard let url = URL(string: "\(base)/Sessions/Logout") else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = Data("{}".utf8)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(header, forHTTPHeaderField: "Authorization")
+        _ = try? await session.data(for: request)
+    }
+}
