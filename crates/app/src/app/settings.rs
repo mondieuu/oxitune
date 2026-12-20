@@ -207,6 +207,20 @@ impl App {
             self.queue_tag_writes();
         }
 
+        ui.horizontal(|ui| {
+            ui.label("ListenBrainz");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.listenbrainz)
+                    .password(true)
+                    .hint_text(tr("User token (optional)", "Kullanıcı belirteci (isteğe bağlı)"))
+                    .desired_width(260.0),
+            )
+            .on_hover_text(tr(
+                "Paste your token from listenbrainz.org/settings to send what you listen to there.",
+                "Dinlediklerini oraya göndermek için listenbrainz.org/settings sayfasındaki belirteci yapıştır.",
+            ));
+        });
+
         heading(ui, tr("Keyboard", "Klavye"));
         if ui
             .checkbox(

@@ -78,6 +78,7 @@ impl Library {
                 crate::track::fold(&t.artist),
                 t.album.is_empty(),
                 crate::track::fold(&t.album),
+                t.disc_no,
                 t.track_no,
                 t.path.clone(),
             )

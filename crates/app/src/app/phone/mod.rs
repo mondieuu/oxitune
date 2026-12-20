@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use eframe::egui;
-use oxitune_core::{fold, tr, trf, Playlist, PlaylistKind, Repeat, Track};
+use oxitune_core::{fold, tr, trf, Playlist, PlaylistKind, Repeat, SmartKind, Stats, Track};
 use oxitune_plugins::jellyfin::ListOp;
 
 use super::{App, PlayState};
@@ -28,17 +28,19 @@ const TOAST_SECS: f64 = 2.6;
 pub enum Tab {
     #[default]
     Playlists,
+    Artists,
     Albums,
     Songs,
     Genres,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Playlists, Tab::Albums, Tab::Songs, Tab::Genres];
+    pub const ALL: [Tab; 5] = [Tab::Playlists, Tab::Artists, Tab::Albums, Tab::Songs, Tab::Genres];
 
     pub fn label(self) -> &'static str {
         match self {
             Tab::Playlists => tr("Playlists", "Listeler"),
+            Tab::Artists => tr("Artists", "Sanatçılar"),
             Tab::Albums => tr("Albums", "Albümler"),
             Tab::Songs => tr("Songs", "Şarkılar"),
             Tab::Genres => tr("Genres", "Türler"),
@@ -59,6 +61,9 @@ pub enum View {
     List(ListId),
     Album(String),
     Genre(String),
+    Artist(String),
+    /// Favoriler, en çok dinlenenler gibi kendiliğinden dolan liste.
+    Smart(SmartKind),
 }
 
 impl View {
@@ -69,6 +74,8 @@ impl View {
             View::List(ListId::Local(name)) => format!("local:{name}"),
             View::Album(key) => format!("album:{key}"),
             View::Genre(name) => format!("genre:{name}"),
+            View::Artist(name) => format!("artist:{name}"),
+            View::Smart(kind) => format!("smart:{}", kind.key()),
         }
     }
 
@@ -80,6 +87,8 @@ impl View {
             "local" => View::List(ListId::Local(name)),
             "album" => View::Album(name),
             "genre" => View::Genre(name),
+            "artist" => View::Artist(name),
+            "smart" => View::Smart(SmartKind::from_key(&name)?),
             _ => return None,
         })
     }
@@ -130,6 +139,8 @@ pub enum NameFor {
     NewList { with: Option<Box<Track>> },
     Rename(ListId),
     Upload,
+    /// ListenBrainz belirteci.
+    Token,
 }
 
 #[derive(Clone)]
@@ -146,6 +157,8 @@ pub enum Sheet {
     Sort,
     Quality(View),
     UploadList,
+    /// Sırada bekleyen şarkılar.
+    Queue,
     Name { purpose: NameFor, text: String },
     Confirm(Confirm),
 }
@@ -193,6 +206,7 @@ pub struct PhoneState {
     pub rev: u64,
     cards_rev: Option<u64>,
     playlists: Vec<Card>,
+    artists: Vec<Card>,
     albums: Vec<Card>,
     genres: Vec<Card>,
     rows: HashMap<&'static str, (RowsKey, Rc<Vec<Track>>)>,
@@ -240,7 +254,8 @@ pub fn album_key(track: &Track) -> Option<String> {
     }
     match track.remote.as_ref().filter(|r| !r.album_id.is_empty()) {
         Some(remote) => Some(remote.album_id.clone()),
-        None => Some(format!("{}/{}", fold(&track.artist), fold(&track.album))),
+        // Derleme albümler parça sanatçısına göre bölünmesin diye albüm sanatçısı kullanılır.
+        None => Some(format!("{}/{}", fold(track.album_artist_or_artist()), fold(&track.album))),
     }
 }
 
@@ -275,10 +290,7 @@ pub fn album_cards(tracks: &[Track]) -> Vec<Card> {
         .into_iter()
         .map(|(key, songs)| {
             let first = songs[0];
-            let artist = match first.remote.as_ref().map(|r| r.album_artist.as_str()) {
-                Some(artist) if !artist.is_empty() => artist.to_string(),
-                _ => first.artist.clone(),
-            };
+            let artist = first.album_artist_or_artist().to_string();
             Card {
                 view: View::Album(key),
                 title: first.album.clone(),
@@ -291,6 +303,50 @@ pub fn album_cards(tracks: &[Track]) -> Vec<Card> {
         .collect();
     cards.sort_by_cached_key(|c| fold(&c.title));
     cards
+}
+
+/// Parçanın sanatçılar sekmesinde altında göründüğü ad; bilinmiyorsa boş.
+fn artist_of(track: &Track) -> &str {
+    track.album_artist_or_artist()
+}
+
+fn in_artist(track: &Track, name: &str) -> bool {
+    artist_of(track) == name || track.artist == name
+}
+
+/// Sanatçılar, ada göre sıralı; kapakta en çok dört albümü görünür.
+pub fn artist_cards(tracks: &[Track]) -> Vec<Card> {
+    let named = |t: &Track| Some(artist_of(t).to_string()).filter(|name| !name.is_empty());
+    let mut cards: Vec<Card> = group(tracks, named)
+        .into_iter()
+        .map(|(name, songs)| {
+            let mut albums = HashSet::new();
+            let covers = songs.iter().filter(|t| albums.insert(album_key(t))).take(4).map(|t| t.path.clone()).collect();
+            Card { view: View::Artist(name.clone()), title: name, artist: String::new(), count: songs.len(), secs: seconds(&songs), covers }
+        })
+        .collect();
+    cards.sort_by_cached_key(|c| fold(&c.title));
+    cards
+}
+
+/// Favoriler, en çok dinlenenler… Boş olanlar gösterilmez.
+pub fn smart_cards(stats: &Stats, tracks: &[Track]) -> Vec<Card> {
+    SmartKind::ALL
+        .into_iter()
+        .filter_map(|kind| {
+            let songs = stats.smart(kind, tracks);
+            let mut albums = HashSet::new();
+            let covers = songs.iter().filter(|t| albums.insert(album_key(t))).take(4).map(|t| t.path.clone()).collect();
+            (!songs.is_empty()).then(|| Card {
+                view: View::Smart(kind),
+                title: kind.label().to_string(),
+                artist: String::new(),
+                count: songs.len(),
+                secs: songs.iter().map(|t| t.duration_secs).sum(),
+                covers,
+            })
+        })
+        .collect()
 }
 
 /// Türler: en kalabalık olan önce, türü bilinmeyenler en sonda.
@@ -396,9 +452,15 @@ impl App {
             View::List(id) => self.list_index(id).map(|i| self.playlists[i].tracks.clone()).unwrap_or_default(),
             View::Album(key) => {
                 let mut tracks = pick(&|t| album_key(t).as_ref() == Some(key));
-                tracks.sort_by_cached_key(|t| (t.track_no.unwrap_or(u32::MAX), fold(&t.title)));
+                tracks.sort_by_cached_key(|t| (t.disc_no.unwrap_or(1), t.track_no.unwrap_or(u32::MAX), fold(&t.title)));
                 tracks
             }
+            View::Artist(name) => {
+                let mut tracks = pick(&|t| in_artist(t, name));
+                tracks.sort_by_cached_key(|t| (fold(&t.album), t.disc_no.unwrap_or(1), t.track_no.unwrap_or(u32::MAX), fold(&t.title)));
+                tracks
+            }
+            View::Smart(kind) => self.stats.smart(*kind, &self.library.tracks),
             View::Genre(name) => {
                 let mut tracks = pick(&|t| genre_of(t) == name);
                 sort_tracks(&mut tracks, Sort::Title);
@@ -415,8 +477,12 @@ impl App {
         self.phone.cards_rev = Some(self.phone.rev);
         self.phone.albums = album_cards(&self.library.tracks);
         self.phone.genres = genre_cards(&self.library.tracks);
-        self.phone.playlists = self.playlists.iter().filter_map(list_card).collect();
-        self.phone.playlists.sort_by_cached_key(|c| fold(&c.title));
+        self.phone.artists = artist_cards(&self.library.tracks);
+        let mut lists: Vec<Card> = self.playlists.iter().filter_map(list_card).collect();
+        lists.sort_by_cached_key(|c| fold(&c.title));
+        // Akıllı listeler kullanıcının listelerinden önce gelir.
+        self.phone.playlists = smart_cards(&self.stats, &self.library.tracks);
+        self.phone.playlists.extend(lists);
         // Açık liste başka bir cihazdan silindiyse kapat.
         if let Some(View::List(id)) = &self.phone.detail {
             if self.phone.detail_slide.is_open() && self.list_index(id).is_none() {
@@ -428,6 +494,7 @@ impl App {
     fn cards(&self, tab: Tab) -> &[Card] {
         match tab {
             Tab::Playlists => &self.phone.playlists,
+            Tab::Artists => &self.phone.artists,
             Tab::Albums => &self.phone.albums,
             Tab::Genres => &self.phone.genres,
             Tab::Songs => &[],
@@ -436,7 +503,8 @@ impl App {
 
     fn card(&self, view: &View) -> Option<Card> {
         let tab = match view {
-            View::List(_) => Tab::Playlists,
+            View::List(_) | View::Smart(_) => Tab::Playlists,
+            View::Artist(_) => Tab::Artists,
             View::Album(_) => Tab::Albums,
             View::Genre(_) => Tab::Genres,
         };
@@ -526,6 +594,36 @@ impl App {
         if let Some(Err(e)) = self.engine.as_ref().map(|engine| engine.seek(secs)) {
             self.notify(e);
         }
+    }
+
+    /// Şarkıyı çalan şarkının hemen arkasına koyar; hiçbir şey çalmıyorsa çalar.
+    fn play_next(&mut self, track: &Track) {
+        match self.playing.filter(|(pl, _)| *pl == QUEUE && self.has_track()) {
+            Some((_, current)) => {
+                self.queue.insert_next(Some(current), track.clone());
+                self.notify(tr("Plays next", "Sıradaki şarkı olarak eklendi"));
+            }
+            None => self.play_queue(vec![track.clone()], 0, None),
+        }
+    }
+
+    fn add_to_queue(&mut self, track: &Track) {
+        if self.playing.is_some_and(|(pl, _)| pl == QUEUE) && self.has_track() {
+            self.queue.push(track.clone());
+            self.notify(tr("Added to the queue", "Sıraya eklendi"));
+        } else {
+            self.play_queue(vec![track.clone()], 0, None);
+        }
+    }
+
+    /// Sırada bekleyen bir şarkıyı çıkarır; çalan şarkının yeri korunur.
+    fn remove_from_queue(&mut self, index: usize) {
+        let Some((QUEUE, current)) = self.playing else { return };
+        if index == current {
+            return;
+        }
+        self.queue.remove(index);
+        self.playing = Some((QUEUE, oxitune_core::Queue::shifted(current, index)));
     }
 
     fn toggle_shuffle(&mut self) {

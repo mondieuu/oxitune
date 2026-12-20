@@ -2,6 +2,7 @@
 use crate::{tr, trf};
 use serde::{Deserialize, Serialize};
 
+use crate::stats::SmartKind;
 use crate::track::{is_unknown_artist_label, Track};
 
 /// Sekmenin türü. Dinamik sekmelerin içeriği kütüphaneden türetilir; elle
@@ -15,6 +16,9 @@ pub enum PlaylistKind {
     AllSongs,
     /// Kütüphanedeki tek bir sanatçının şarkıları.
     Artist(String),
+    /// Dinleme istatistiklerinden türeyen liste (favoriler, en çok dinlenenler…).
+    /// İçeriğini uygulama doldurur; `includes` bunlar için `false` döner.
+    Smart(SmartKind),
 }
 
 impl PlaylistKind {
@@ -25,7 +29,7 @@ impl PlaylistKind {
     /// Kütüphane parçası bu dinamik sekmede yer alır mı?
     pub fn includes(&self, track: &Track) -> bool {
         match self {
-            PlaylistKind::Normal => false,
+            PlaylistKind::Normal | PlaylistKind::Smart(_) => false,
             PlaylistKind::AllSongs => true,
             // Etiketsiz sanatçının sekme adı hangi dilde kaydedilmiş olursa olsun eşleşir.
             PlaylistKind::Artist(name) => {
@@ -73,6 +77,10 @@ impl Playlist {
         }
     }
 
+    pub fn smart(kind: SmartKind) -> Self {
+        Playlist { kind: PlaylistKind::Smart(kind), ..Playlist::new(kind.label()) }
+    }
+
     pub fn artist(name: impl Into<String>) -> Self {
         let name = name.into();
         Playlist {
@@ -88,6 +96,7 @@ impl Playlist {
     pub fn display_name(&self) -> String {
         match &self.kind {
             PlaylistKind::AllSongs => tr("All songs", "Tüm şarkılar").to_string(),
+            PlaylistKind::Smart(kind) => kind.label().to_string(),
             PlaylistKind::Artist(name) if is_unknown_artist_label(name) => {
                 tr("Unknown artist", "Bilinmeyen sanatçı").to_string()
             }

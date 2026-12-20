@@ -8,7 +8,7 @@ use egui_extras::{Column, TableBuilder};
 use oxitune_core::plugin::lock;
 use oxitune_core::{
     fmt_time, scan_paths, set_lang, tr, trf, AudioEngine, Cue, Lang, Library, PlaybackOrder, Playlist,
-    PlaylistKind, PluginInfo, ProcessorChain, Queue, Track, SUPPORTED_EXTENSIONS,
+    PlaylistKind, PluginInfo, ProcessorChain, Queue, SmartKind, Stats, Track, SUPPORTED_EXTENSIONS,
 };
 use oxitune_plugins::{
     preset_label, Equalizer, Lyrics, SpectrumAnalyzer, BAND_FREQUENCIES, MAX_GAIN_DB, PRESETS,
@@ -43,6 +43,10 @@ enum PlayState {
     Stopped,
     Playing,
     Paused,
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Çalan parçadan sonra kendiliğinden çalınacak parça.
@@ -86,6 +90,8 @@ enum BgMsg {
     UpdateDownloaded(Result<PathBuf, String>),
     Server(server::ServerMsg),
     Upload(u64, upload::UploadMsg),
+    /// Arka plandaki bir işin kullanıcıya gösterilecek hatası.
+    Note(String),
 }
 
 enum RowAction {
@@ -95,6 +101,7 @@ enum RowAction {
     LookUp(usize),
     /// (satır, liste): parçayı seçilen çalma listesine ekle.
     AddTo(usize, usize),
+    Favorite(usize),
 }
 
 enum LibAction {
@@ -204,6 +211,15 @@ pub struct App {
     /// Son aralıklı kayıttan beri bir şey olmuş olabilir mi (girdi, arka plan iletisi)?
     touched: bool,
     upcoming: Option<Upcoming>,
+    /// Favoriler, çalma sayıları ve son çalınma zamanları.
+    pub(crate) stats: Stats,
+    /// Çalan parça bu çalışta sayıldı mı?
+    counted: bool,
+    /// Çalan parçanın başladığı an (Unix saniyesi) ve ListenBrainz belirteci.
+    listen_started: u64,
+    pub(crate) listenbrainz: String,
+    /// Sunucuya bildirilen son parçanın süresi (bittiği konum olarak bildirilir).
+    last_duration: f64,
     /// Önceki oturumdan kalan parça ve konumu; çalmaya basılınca oradan sürer.
     resume: Option<(PathBuf, f64)>,
     pub(crate) sleep: Option<Sleep>,
@@ -327,6 +343,11 @@ impl App {
             rng: seed | 1,
             touched: false,
             upcoming: None,
+            stats: saved.stats,
+            counted: false,
+            listen_started: 0,
+            listenbrainz: saved.listenbrainz,
+            last_duration: 0.0,
             resume: None,
             sleep: None,
             crossfade_secs: saved.crossfade_secs,
@@ -411,6 +432,8 @@ impl App {
             write_tags: self.write_tags,
             server: self.server.connection.clone(),
             device_id: self.server.device_id.clone(),
+            stats: self.stats.clone(),
+            listenbrainz: self.listenbrainz.clone(),
             crossfade_secs: self.crossfade_secs,
             normalize: self.normalize,
             output_device: self.output_device.clone(),
@@ -529,6 +552,7 @@ impl App {
                 BgMsg::Update { manual, result } => self.on_update_checked(manual, result),
                 BgMsg::Server(msg) => self.on_server(msg),
                 BgMsg::Upload(run, msg) => self.on_upload(run, msg),
+                BgMsg::Note(text) => self.status = text,
                 BgMsg::UpdateDownloaded(result) => self.on_update_downloaded(result),
                 BgMsg::Bio { artist, result } => {
                     if self.modern.bio.artist == artist {
@@ -764,6 +788,10 @@ impl App {
         {
             {
                 self.upcoming = None;
+                self.counted = false;
+                self.listen_started = unix_now();
+                self.scrobble(&track, None);
+                self.report_playback(Some(&track), 0.0, false);
                 self.state = PlayState::Playing;
                 self.playing = Some((playlist, index));
                 if playlist == self.active {
@@ -859,6 +887,80 @@ impl App {
         });
         let queued = self.engine.as_mut().is_some_and(|e| e.set_next(cue.as_ref()).unwrap_or(false));
         self.upcoming = expected.map(|(playlist, index, path)| Upcoming { playlist, index, path, queued });
+    }
+
+    /// Her karede: parça yeterince dinlendiyse çalma sayısını artırır ve
+    /// sunucuya aralıklı olarak konum bildirir.
+    fn stats_tick(&mut self) {
+        if self.state == PlayState::Stopped {
+            return;
+        }
+        let position = self.position();
+        if self.server.report_due() {
+            if let Some(track) = self.now_playing.clone() {
+                self.report_playback(Some(&track), position, self.state == PlayState::Paused);
+            }
+        }
+        let Some(track) = self.now_playing.as_ref().filter(|_| !self.counted) else { return };
+        // Yaygın kural: parçanın yarısı ya da dört dakikası dinlendiyse "çalındı" sayılır.
+        let needed = if track.duration_secs > 0.0 { (track.duration_secs / 2.0).min(240.0) } else { 30.0 };
+        if position < needed {
+            return;
+        }
+        self.counted = true;
+        let track = track.clone();
+        self.stats.record_play(&track, unix_now());
+        self.scrobble(&track, Some(self.listen_started));
+        self.stats_changed();
+    }
+
+    /// Dinlemeyi ListenBrainz'e bildirir (belirteç girilmişse). `at` yoksa "şu an çalıyor".
+    fn scrobble(&self, track: &Track, at: Option<u64>) {
+        if self.listenbrainz.trim().is_empty() {
+            return;
+        }
+        let (token, track, tx, ctx) = (self.listenbrainz.clone(), track.clone(), self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            // "Şu an çalıyor" bildirimi başarısız olursa sessiz kalınır; asıl kayıt bildirilir.
+            if let (Err(e), Some(_)) = (oxitune_plugins::scrobble::submit(&token, &track, at), at) {
+                let _ = tx.send(BgMsg::Note(e));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// İstatistiklerden türeyen listeleri (favoriler, en çok dinlenenler…) yeniler.
+    fn stats_changed(&mut self) {
+        self.phone.rev += 1;
+        if self.playlists.iter().any(|p| matches!(p.kind, PlaylistKind::Smart(_))) {
+            self.refresh_smart_lists();
+        }
+    }
+
+    pub(crate) fn toggle_favorite(&mut self, track: &Track) {
+        let on = !self.stats.is_favorite(track);
+        self.stats.set_favorite(track, on);
+        self.send_favorite(track, on);
+        self.stats_changed();
+        self.notify(if on { tr("Added to Favorites", "Favorilere eklendi") } else { tr("Removed from Favorites", "Favorilerden çıkarıldı") });
+    }
+
+    /// Akıllı listeyi (favoriler, en çok dinlenenler…) sekme olarak açar.
+    fn open_smart_tab(&mut self, kind: SmartKind) {
+        let wanted = PlaylistKind::Smart(kind);
+        let index = match self.playlists.iter().position(|p| p.kind == wanted) {
+            Some(index) => index,
+            None => {
+                self.playlists.push(Playlist::smart(kind));
+                self.refresh_smart_lists();
+                self.playlists.len() - 1
+            }
+        };
+        self.active = index;
+        self.selected = None;
+        self.renaming = None;
+        self.scroll_to = None;
+        self.modern.tab = modern::ModernTab::Playlist;
     }
 
     /// Uyku zamanlayıcısı: süre dolarken sesi kısar, dolunca duraklatır.
@@ -996,6 +1098,9 @@ impl App {
     }
 
     fn stop_keep_position(&mut self) {
+        if self.state != PlayState::Stopped {
+            self.report_playback(None, self.position(), false);
+        }
         if let Some(engine) = self.engine.as_mut() {
             engine.stop();
         }
@@ -1138,7 +1243,10 @@ impl App {
             } else {
                 None
             };
-            let tracks: Vec<Track> = self.library.tracks.iter().filter(|t| kind.includes(t)).cloned().collect();
+            let tracks: Vec<Track> = match &kind {
+                PlaylistKind::Smart(smart) => self.stats.smart(*smart, &self.library.tracks),
+                _ => self.library.tracks.iter().filter(|t| kind.includes(t)).cloned().collect(),
+            };
             if pl == self.active {
                 self.selected = selected_path.and_then(|p| tracks.iter().position(|t| t.path == p));
             }
@@ -1381,6 +1489,13 @@ impl App {
                 if ui.button(tr("Rescan", "Yeniden tara")).clicked() {
                     ui.close_menu();
                     self.rescan_library();
+                }
+                ui.separator();
+                for kind in SmartKind::ALL {
+                    if ui.button(kind.label()).clicked() {
+                        ui.close_menu();
+                        self.open_smart_tab(kind);
+                    }
                 }
                 ui.separator();
                 if self.server.connected() {
@@ -1657,7 +1772,7 @@ impl App {
                             ui.close_menu();
                         }
                     }
-                    PlaylistKind::Artist(_) => {
+                    PlaylistKind::Artist(_) | PlaylistKind::Smart(_) => {
                         if ui.button(tr("Close tab", "Sekmeyi kapat")).clicked() {
                             delete = Some(index);
                             ui.close_menu();
@@ -1745,7 +1860,8 @@ impl App {
                         ui.label(paint(if is_playing { "▶".into() } else { format!("{}", index + 1) }));
                     });
                     row.col(|ui| {
-                        ui.label(paint(track.title.clone()));
+                        let heart = if self.stats.is_favorite(track) { "♥ " } else { "" };
+                        ui.label(paint(format!("{heart}{}", track.title)));
                     });
                     row.col(|ui| {
                         ui.label(paint(track.artist.clone()));
@@ -1766,6 +1882,15 @@ impl App {
                     response.context_menu(|ui| {
                         if ui.button(tr("Play", "Çal")).clicked() {
                             action = Some(RowAction::Play(index));
+                            ui.close_menu();
+                        }
+                        let favorite = if self.stats.is_favorite(track) {
+                            tr("Remove from Favorites", "Favorilerden çıkar")
+                        } else {
+                            tr("Add to Favorites", "Favorilere ekle")
+                        };
+                        if ui.button(favorite).clicked() {
+                            action = Some(RowAction::Favorite(index));
                             ui.close_menu();
                         }
                         if ui.button(tr("Look up info online", "Bilgileri çevrimiçi ara")).clicked() {
@@ -1794,6 +1919,11 @@ impl App {
                 self.play_at(self.active, index);
             }
             Some(RowAction::Remove(index)) => self.remove_track(index),
+            Some(RowAction::Favorite(index)) => {
+                if let Some(track) = self.playlists[self.active].tracks.get(index).cloned() {
+                    self.toggle_favorite(&track);
+                }
+            }
             Some(RowAction::AddTo(index, playlist)) => {
                 if let Some(track) = self.playlists[self.active].tracks.get(index).cloned() {
                     self.add_tracks_to(playlist, vec![track]);
@@ -2322,6 +2452,7 @@ impl eframe::App for App {
         self.autosave_tick();
 
         self.gapless_tick();
+        self.stats_tick();
         if self.state == PlayState::Playing && self.engine.as_ref().is_some_and(|e| e.finished()) {
             self.step(true, true);
         }

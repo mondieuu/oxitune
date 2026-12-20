@@ -68,6 +68,65 @@ impl Queue {
         }
     }
 
+    /// Parçayı çalan parçanın hemen arkasına koyar; indeksini döndürür.
+    /// Var olan indeksler değişmez.
+    pub fn insert_next(&mut self, current: Option<usize>, track: Track) -> usize {
+        let index = self.tracks.len();
+        self.tracks.push(track);
+        let at = current.and_then(|c| self.order.iter().position(|i| *i == c)).map_or(0, |at| at + 1);
+        self.order.insert(at.min(self.order.len()), index);
+        index
+    }
+
+    /// Parçayı sıranın sonuna ekler; indeksini döndürür.
+    pub fn push(&mut self, track: Track) -> usize {
+        let index = self.tracks.len();
+        self.tracks.push(track);
+        self.order.push(index);
+        index
+    }
+
+    /// `current` parçasından sonra çalınacak indeksler, çalınma sırasıyla.
+    pub fn upcoming(&self, current: usize) -> Vec<usize> {
+        match self.order.iter().position(|i| *i == current) {
+            Some(at) => self.order[at + 1..].to_vec(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Parçayı sıradan çıkarır. Sonraki indeksler bir azalır; çağıran, çalan
+    /// parçanın indeksini `Queue::shifted` ile düzeltir.
+    pub fn remove(&mut self, index: usize) {
+        if index >= self.tracks.len() {
+            return;
+        }
+        self.tracks.remove(index);
+        self.order.retain(|i| *i != index);
+        for i in &mut self.order {
+            if *i > index {
+                *i -= 1;
+            }
+        }
+    }
+
+    /// `removed` çıkarıldıktan sonra `index` parçasının yeni indeksi.
+    pub fn shifted(index: usize, removed: usize) -> usize {
+        if index > removed {
+            index - 1
+        } else {
+            index
+        }
+    }
+
+    /// Sıradaki bir parçayı çalınma sırasında bir basamak yukarı ya da aşağı taşır.
+    pub fn nudge(&mut self, index: usize, earlier: bool) {
+        let Some(at) = self.order.iter().position(|i| *i == index) else { return };
+        let to = if earlier { at.checked_sub(1) } else { Some(at + 1).filter(|to| *to < self.order.len()) };
+        if let Some(to) = to {
+            self.order.swap(at, to);
+        }
+    }
+
     pub fn previous(&self, current: usize) -> Option<usize> {
         let at = self.order.iter().position(|i| *i == current)?;
         match at.checked_sub(1) {
@@ -120,6 +179,32 @@ mod tests {
         assert_ne!(seen, (20..50).collect::<Vec<_>>());
         seen.sort();
         assert_eq!(seen, (0..50).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_queue_can_be_edited_while_playing() {
+        let track = |name: &str| Track { title: name.into(), ..Default::default() };
+        let mut q = queue(3, false, 0);
+        let soon = q.insert_next(Some(0), track("araya"));
+        let last = q.push(track("sona"));
+        assert_eq!((soon, last), (3, 4));
+        assert_eq!(q.upcoming(0), [3, 1, 2, 4]);
+
+        q.nudge(1, true);
+        assert_eq!(q.upcoming(0), [1, 3, 2, 4]);
+        q.nudge(4, false);
+        assert_eq!(q.upcoming(0), [1, 3, 2, 4], "son parça daha aşağı inmez");
+
+        // 1 çıkarılınca sonrakiler bir kayar; çalan parça (0) yerinde kalır.
+        q.remove(1);
+        assert_eq!(q.upcoming(0), [2, 1, 3]);
+        assert_eq!(q.tracks[2].title, "araya");
+        assert_eq!((Queue::shifted(0, 1), Queue::shifted(4, 1)), (0, 3));
+
+        // Boş sıraya eklenen parça ilk sıraya girer.
+        let mut empty = Queue::default();
+        assert_eq!(empty.insert_next(None, track("tek")), 0);
+        assert_eq!(empty.next(0, true), None);
     }
 
     #[test]

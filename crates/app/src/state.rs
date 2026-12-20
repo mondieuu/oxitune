@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use oxitune_core::{Lang, Library, PlaybackOrder, Playlist, PlaylistKind, Queue, Track};
+use oxitune_core::{Lang, Library, PlaybackOrder, Playlist, PlaylistKind, Queue, Stats, Track};
 use oxitune_plugins::jellyfin::Connection;
 use oxitune_plugins::EqSettings;
 
@@ -81,6 +81,10 @@ pub struct SavedState {
     /// Seçilen ses çıkış aygıtı; yoksa Windows'un varsayılanı.
     pub output_device: Option<String>,
     pub resume: Option<Resume>,
+    /// Favoriler, çalma sayıları ve son çalınma zamanları.
+    pub stats: Stats,
+    /// ListenBrainz kullanıcı belirteci (diske şifreli yazılır); boşsa bildirim yapılmaz.
+    pub listenbrainz: String,
 }
 
 impl Default for SavedState {
@@ -115,6 +119,8 @@ impl Default for SavedState {
             normalize: true,
             output_device: None,
             resume: None,
+            stats: Stats::default(),
+            listenbrainz: String::new(),
         }
     }
 }
@@ -217,6 +223,7 @@ impl SavedState {
         }
         // Belirteç açılamıyorsa (klasör başka bir bilgisayardan kopyalanmış) oturum kapalı sayılır.
         state.server = state.server.take().and_then(|c| crate::secret::open(&c.token).map(|token| Connection { token, ..c }));
+        state.listenbrainz = crate::secret::open(&state.listenbrainz).unwrap_or_default();
         if state.device_id.is_empty() {
             state.device_id = random_id();
         }
@@ -249,6 +256,7 @@ impl SavedState {
 
     fn write(mut self) -> Result<(), String> {
         self.server = self.server.take().and_then(|c| crate::secret::seal(&c.token).map(|token| Connection { token, ..c }));
+        self.listenbrainz = if self.listenbrainz.is_empty() { String::new() } else { crate::secret::seal(&self.listenbrainz).unwrap_or_default() };
         let file = state_file();
         let dir = file.parent().ok_or(tr("Could not determine the data folder", "Veri klasörü belirlenemedi"))?;
         std::fs::create_dir_all(dir).map_err(|e| trf!("Could not create the data folder: {e}", "Veri klasörü oluşturulamadı: {e}"))?;

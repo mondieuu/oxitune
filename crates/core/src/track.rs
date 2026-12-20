@@ -29,6 +29,13 @@ pub struct RemoteRef {
     pub album_id: String,
     #[serde(default)]
     pub album_artist: String,
+    /// Sunucudaki favori işareti, çalma sayısı ve son çalınma zamanı (Unix saniyesi).
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub plays: u32,
+    #[serde(default)]
+    pub last_played: u64,
 }
 
 /// Tek bir ses dosyası ve etiketlerinden okunan bilgiler.
@@ -45,6 +52,15 @@ pub struct Track {
     pub genre: String,
     #[serde(default)]
     pub track_no: Option<u32>,
+    /// Çok diskli albümlerde disk numarası.
+    #[serde(default)]
+    pub disc_no: Option<u32>,
+    /// Albümün sanatçısı (derlemelerde parça sanatçısından farklıdır); yoksa boş.
+    #[serde(default)]
+    pub album_artist: String,
+    /// Kitaplığa eklenme zamanı (Unix saniyesi); bilinmiyorsa 0.
+    #[serde(default)]
+    pub added: u64,
     #[serde(default)]
     pub year: Option<u32>,
     #[serde(default)]
@@ -69,10 +85,13 @@ impl Track {
     /// Dosyayı açıp etiketleri okur. Etiket okunamazsa dosya adından
     /// türetilmiş asgari bir kayıt döner; parça yine de çalınabilir.
     pub fn from_path(path: &Path) -> Track {
-        let mut track = Track {
-            path: path.to_path_buf(),
-            ..Default::default()
-        };
+        // Dosyanın oluşturulma zamanı: yeniden taramada değişmez.
+        let added = std::fs::metadata(path)
+            .and_then(|meta| meta.created().or_else(|_| meta.modified()))
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_secs());
+        let mut track = Track { path: path.to_path_buf(), added, ..Default::default() };
 
         if let Ok(tagged) = Probe::open(path).and_then(|p| p.read()) {
             let props = tagged.properties();
@@ -87,6 +106,8 @@ impl Track {
                 track.album = tag.album().map(clean).unwrap_or_default();
                 track.genre = tag.genre().map(clean).unwrap_or_default();
                 track.track_no = tag.track();
+                track.disc_no = tag.disk();
+                track.album_artist = tag.get_string(ItemKey::AlbumArtist).map(|s| s.trim().to_string()).unwrap_or_default();
                 track.year = tag.date().map(|date| date.year as u32);
             }
         }
@@ -113,6 +134,12 @@ impl Track {
         } else {
             &self.artist
         }
+    }
+
+    /// Albümlerin gruplandığı sanatçı: albüm sanatçısı, yoksa parçanın sanatçısı.
+    pub fn album_artist_or_artist(&self) -> &str {
+        let remote = self.remote.as_ref().map(|r| r.album_artist.as_str()).unwrap_or_default();
+        [self.album_artist.as_str(), remote, self.artist.as_str()].into_iter().find(|name| !name.is_empty()).unwrap_or_default()
     }
 
     pub fn album_or_unknown(&self) -> &str {

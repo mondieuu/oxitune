@@ -6,6 +6,7 @@
 //! * [`metadata`] — eksik etiketleri ve albüm kapağını çevrimiçi arar
 //! * [`jellyfin`] — kullanıcının Jellyfin sunucusundaki kitaplık ve çalma listeleri
 //! * [`upload`] — bu bilgisayardaki bir şarkıyı sunucunun kitaplığına yükler
+//! * [`scrobble`] — dinlemeleri ListenBrainz'e bildirir (isteğe bağlı)
 //! * [`update`] — GitHub sürümlerinden güncelleme denetimi ve doğrulamalı indirme
 
 pub mod biography;
@@ -14,6 +15,7 @@ pub mod jellyfin;
 pub mod lyrics;
 pub mod metadata;
 mod net;
+pub mod scrobble;
 pub mod spectrum;
 pub mod update;
 pub mod upload;

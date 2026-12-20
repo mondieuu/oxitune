@@ -63,6 +63,32 @@ pub enum ListOp {
     Delete { id: String },
 }
 
+/// Sunucuya bildirilen çalma olayı; konumlar saniyedir.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlayReport {
+    Start { item: String },
+    Progress { item: String, position: f64, paused: bool },
+    Stop { item: String, position: f64 },
+}
+
+/// "2024-05-01T12:34:56.1234567Z" → Unix saniyesi (UTC sayılır).
+pub fn parse_iso_time(text: &str) -> Option<u64> {
+    let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13).unwrap_or(0), number(14..16).unwrap_or(0), number(17..19).unwrap_or(0));
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Miladi takvimden gün sayısı (Howard Hinnant'ın algoritması).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second).ok()
+}
+
 /// Kullanıcının yazdığı adresi düzeltir: şema yoksa `http://` eklenir.
 pub fn normalize_url(text: &str) -> Option<String> {
     let text = text.trim().trim_end_matches('/');
@@ -172,7 +198,7 @@ impl Connection {
                 ("userId", self.user_id.as_str()),
                 ("includeItemTypes", "Audio"),
                 ("recursive", "true"),
-                ("fields", "Genres,Path,MediaSources"),
+                ("fields", "Genres,Path,MediaSources,DateCreated"),
             ],
         )?;
         let items = value["Items"].as_array().ok_or_else(bad_response)?;
@@ -287,6 +313,43 @@ impl Connection {
         result
     }
 
+    /// Parçayı sunucuda favori yapar ya da favoriden çıkarır.
+    pub fn set_favorite(&self, item: &str, on: bool) -> Result<(), String> {
+        let method = if on { "POST" } else { "DELETE" };
+        // 10.9 ve sonrası; eski sunucular kullanıcı kimliğini yolda bekler.
+        let modern = self
+            .request(method, &format!("/UserFavoriteItems/{item}"), API_TIMEOUT)?
+            .query("userId", &self.user_id)
+            .call();
+        match modern {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(404 | 405, _)) => self
+                .request(method, &format!("/Users/{}/FavoriteItems/{item}", self.user_id), API_TIMEOUT)?
+                .call()
+                .map(|_| ())
+                .map_err(describe),
+            Err(e) => Err(describe(e)),
+        }
+    }
+
+    /// Dinlemeyi sunucuya bildirir: çalma sayısı ve "son çalınan" bilgisi
+    /// sunucuda da güncellenir, öteki cihazlar ne çaldığını görür.
+    pub fn report(&self, report: &PlayReport) -> Result<(), String> {
+        let (path, item, position, paused) = match report {
+            PlayReport::Start { item } => ("/Sessions/Playing", item, 0.0, false),
+            PlayReport::Progress { item, position, paused } => ("/Sessions/Playing/Progress", item, *position, *paused),
+            PlayReport::Stop { item, position } => ("/Sessions/Playing/Stopped", item, *position, false),
+        };
+        let body = json!({
+            "ItemId": item,
+            "PositionTicks": (position.max(0.0) * 10_000_000.0) as u64,
+            "IsPaused": paused,
+            "CanSeek": true,
+            "PlayMethod": "DirectPlay",
+        });
+        self.post(path, &[], &body).map(|_| ())
+    }
+
     /// Kapak resmini indirir; öğenin kapağı yoksa `Ok(None)`.
     pub fn cover(&self, image_id: &str) -> Result<Option<Vec<u8>>, String> {
         let request = self
@@ -381,6 +444,8 @@ fn parse_track(item: &Value, cache: &Path, quality: u32) -> Option<Track> {
         album: text("Album"),
         genre: item["Genres"][0].as_str().unwrap_or_default().to_string(),
         track_no: item["IndexNumber"].as_u64().map(|n| n as u32),
+        disc_no: item["ParentIndexNumber"].as_u64().map(|n| n as u32),
+        added: item["DateCreated"].as_str().and_then(parse_iso_time).unwrap_or(0),
         year: item["ProductionYear"].as_u64().map(|n| n as u32),
         duration_secs: item["RunTimeTicks"].as_u64().unwrap_or(0) as f64 / 10_000_000.0,
         bitrate_kbps: source["Bitrate"].as_u64().map(|b| (b / 1000) as u32),
@@ -393,6 +458,9 @@ fn parse_track(item: &Value, cache: &Path, quality: u32) -> Option<Track> {
             transcode,
             album_id: text("AlbumId"),
             album_artist: text("AlbumArtist"),
+            favorite: item["UserData"]["IsFavorite"].as_bool().unwrap_or(false),
+            plays: item["UserData"]["PlayCount"].as_u64().unwrap_or(0) as u32,
+            last_played: item["UserData"]["LastPlayedDate"].as_str().and_then(parse_iso_time).unwrap_or(0),
         }),
         ..Default::default()
     })
@@ -455,6 +523,23 @@ mod tests {
         let low = parse_track(&item, Path::new("cache"), 128).unwrap();
         assert_eq!(low.path, Path::new("cache").join("a1-128.mp3"));
         assert!(low.remote.unwrap().transcode);
+    }
+
+    #[test]
+    fn dates_and_user_data_are_read() {
+        assert_eq!(parse_iso_time("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_iso_time("2024-02-29T12:34:56.1234567Z"), Some(1_709_210_096));
+        assert_eq!(parse_iso_time("2000-03-01"), Some(951_868_800));
+        assert_eq!(parse_iso_time("dün"), None);
+
+        let item = json!({
+            "Id": "d4", "Name": "x", "ParentIndexNumber": 2, "DateCreated": "2024-02-29T12:34:56.0000000Z",
+            "UserData": { "IsFavorite": true, "PlayCount": 9, "LastPlayedDate": "1970-01-01T00:01:00Z" }
+        });
+        let track = parse_track(&item, Path::new("c"), 0).unwrap();
+        let remote = track.remote.unwrap();
+        assert_eq!((track.disc_no, track.added), (Some(2), 1_709_210_096));
+        assert_eq!((remote.favorite, remote.plays, remote.last_played), (true, 9, 60));
     }
 
     #[test]

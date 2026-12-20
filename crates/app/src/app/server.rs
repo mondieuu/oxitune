@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
 use oxitune_core::{tr, trf, Playlist, PlaylistKind, Track};
-use oxitune_plugins::jellyfin::{self, Connection, ListOp, ServerList};
+use oxitune_plugins::jellyfin::{self, Connection, ListOp, PlayReport, ServerList};
 
 use super::phone::{self, View, QUEUE};
 use super::{App, BgMsg, PlayState};
@@ -22,12 +22,18 @@ const SYNC_INTERVAL: Duration = Duration::from_secs(120);
 const CACHE_LIMIT: u64 = 3 * 1024 * 1024 * 1024;
 /// Listeler indirilirken aynı anda inen parça sayısı.
 const PARALLEL_DOWNLOADS: usize = 2;
+/// Çalma sürerken sunucuya bu aralıkla konum bildirilir.
+const REPORT_INTERVAL: Duration = Duration::from_secs(10);
+/// Burada değiştirilen favori bu süre boyunca eşitlemeyle geri alınmaz.
+const FAVORITE_GRACE: Duration = Duration::from_secs(300);
 
 enum Job {
     SignIn { url: String, user: String, password: String, device_id: String },
     SignOut(Connection),
     Sync(Connection),
     Op(Connection, ListOp),
+    Favorite(Connection, String, bool),
+    Report(Connection, PlayReport),
 }
 
 pub enum ServerMsg {
@@ -66,6 +72,10 @@ pub struct ServerState {
     waiting: Option<(usize, usize, PathBuf)>,
     /// Silinmesi onay bekleyen liste: (kimlik, ad).
     confirm_delete: Option<(String, String)>,
+    /// Bu bilgisayarda az önce değişen favoriler; eski bir eşitleme yanıtı bunları geri almasın.
+    favorite_changed: HashMap<String, Instant>,
+    /// Sunucuya çalmakta olduğu bildirilen parça ve son bildirim zamanı.
+    reported: Option<(String, Instant)>,
 }
 
 impl ServerState {
@@ -89,6 +99,15 @@ impl ServerState {
                     }
                     Job::SignOut(connection) => {
                         let _ = connection.sign_out();
+                        continue;
+                    }
+                    // Sonucu arayüzü ilgilendirmeyen bildirimler.
+                    Job::Favorite(c, item, on) => {
+                        let _ = c.set_favorite(&item, on);
+                        continue;
+                    }
+                    Job::Report(c, report) => {
+                        let _ = c.report(&report);
                         continue;
                     }
                     Job::Sync(c) => {
@@ -130,9 +149,16 @@ impl ServerState {
             inflight: HashSet::new(),
             waiting: None,
             confirm_delete: None,
+            favorite_changed: HashMap::new(),
+            reported: None,
         };
         state.scan_cache();
         state
+    }
+
+    /// Çalan parça için sunucuya yeni bir konum bildirimi gönderme zamanı geldi mi?
+    pub(super) fn report_due(&self) -> bool {
+        self.reported.as_ref().is_some_and(|(_, at)| at.elapsed() >= REPORT_INTERVAL)
     }
 
     /// Çalınmak istenen parça iniyor mu?
@@ -333,8 +359,51 @@ impl App {
         self.server.send(job);
     }
 
+    /// Favoriyi sunucuya da yazar (parça sunucudaysa ve oturum açıksa).
+    pub(super) fn send_favorite(&mut self, track: &Track, on: bool) {
+        let (Some(remote), Some(connection)) = (&track.remote, self.server.connection.clone()) else { return };
+        self.server.favorite_changed.insert(remote.id.clone(), Instant::now());
+        let _ = self.server.jobs.send(Job::Favorite(connection, remote.id.clone(), on));
+    }
+
+    /// Çalan parçayı sunucuya bildirir: başladı / sürüyor / bitti.
+    /// `track`: şu an çalan parça (`None`: çalma durdu).
+    pub(super) fn report_playback(&mut self, track: Option<&Track>, position: f64, paused: bool) {
+        let Some(connection) = self.server.connection.clone() else {
+            self.server.reported = None;
+            return;
+        };
+        let item = track.and_then(|t| t.remote.as_ref()).map(|r| r.id.clone());
+        let mut send = |report| {
+            let _ = self.server.jobs.send(Job::Report(connection.clone(), report));
+        };
+        match (self.server.reported.take(), item) {
+            (Some((old, at)), Some(item)) if old == item => {
+                let due = at.elapsed() >= REPORT_INTERVAL;
+                if due {
+                    send(PlayReport::Progress { item: item.clone(), position, paused });
+                }
+                self.server.reported = Some((item, if due { Instant::now() } else { at }));
+            }
+            (old, item) => {
+                if let Some((old, _)) = old {
+                    // Önceki parçanın bittiği konum bilinmez; yeni parça başladıysa sonuna dek çalmıştır.
+                    send(PlayReport::Stop { item: old, position: if item.is_some() { self.last_duration } else { position } });
+                }
+                if let Some(item) = item {
+                    send(PlayReport::Start { item: item.clone() });
+                    self.server.reported = Some((item, Instant::now()));
+                }
+            }
+        }
+        self.last_duration = track.map_or(0.0, |t| t.duration_secs);
+    }
+
     /// Kitaplığın sunucudan gelen bölümünü yeniler; yerel klasörlere dokunmaz.
     fn merge_server_tracks(&mut self, mut tracks: Vec<Track>) {
+        let recent = &mut self.server.favorite_changed;
+        recent.retain(|_, at| at.elapsed() < FAVORITE_GRACE);
+        self.stats.absorb_server(&tracks, |id| recent.contains_key(id));
         let checked: HashSet<PathBuf> =
             self.library.tracks.iter().filter(|t| t.online_checked).map(|t| t.path.clone()).collect();
         for track in &mut tracks {
