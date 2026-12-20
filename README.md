@@ -44,6 +44,13 @@ Oxitune starts in Turkish. To switch to English, click the gear and pick **Engli
 - **Fits any window.** Wide on a big screen, and as compact as a phone app when you make the window narrow.
 - **Your own Jellyfin server.** Sign in and the server's library and playlists appear, next to any folders you add from this PC. Changes to playlists are saved on the server, so they show up on your other devices. Songs are downloaded before they play and the next one is fetched ahead.
 - **Downloads.** Keep a playlist, album or genre on your PC, as the original files or as smaller 96, 128 or 192 kbps copies.
+- **Gapless playback.** Songs follow each other without a gap, with an optional crossfade, and the volume is evened out for files that carry a ReplayGain tag. Pick the output device in *Settings*.
+- **Picks up where you left off.** The last song and its position come back when you start Oxitune again.
+- **Favorites and smart lists.** Mark songs as favorites; *Most played*, *Recently played* and *Recently added* fill themselves. With Jellyfin, favorites and listens are kept in sync with the server, and listens can also be sent to [ListenBrainz](https://listenbrainz.org).
+- **Queue.** *Play next*, *Add to queue*, and an *Up next* list you can reorder.
+- **Artists, albums, discs.** Browse by artist; multi-disc albums and compilations stay together.
+- **Your library stays current.** Folders are checked every two minutes for new and deleted files. Edit the tags of your own files, and import or export M3U playlists.
+- **Sleep timer, tray and mini player.** Stop the music after a while or at the end of the song, keep playing from the notification area, or shrink Oxitune to a small always-on-top window.
 - **Lots of formats.** MP3, FLAC, OGG/Vorbis, WAV, AAC/M4A and more (via Symphonia).
 - **Synced lyrics.** Reads `.lrc` files and embedded lyrics, and can fetch missing ones from [lrclib.net](https://lrclib.net).
 - **Online metadata.** Finds missing titles, artists, albums and cover art, shows an artist biography, and can write the corrected tags back to your files (both optional; files that belong to a server are never changed).
@@ -99,16 +106,19 @@ That service is not part of this repository yet; everything else works with a st
 | `Space` | Play / pause |
 | `Ctrl` + `→` / `←` | Next / previous track |
 | `Ctrl` + `↑` / `↓` | Volume up / down |
+| `→` / `←` | Skip 5 seconds forward / back |
 | `Ctrl` + `F` | Search |
+| `Ctrl` + `M` | Mini player |
 | `Esc` | Go back |
 | `Enter` / `Delete` | Play / remove the selected track (*Modern* and *Classic* looks) |
 | Media keys | Play / pause, next, previous (also work while the window is in the background) |
 
 ## Privacy
 
-Oxitune only talks to the internet when you let it: lyrics ([lrclib.net](https://lrclib.net)), track
-metadata and cover art (iTunes Search API), artist biographies (Wikipedia) and update checks
-(GitHub). If you sign in to a Jellyfin server, Oxitune also talks to that server. Online lookups can be turned off in *Settings*, and your music files never leave your PC.
+Oxitune talks to the internet for these things, each of which can be turned off in *Settings*: lyrics
+([lrclib.net](https://lrclib.net)), track metadata and cover art (iTunes Search API), artist biographies
+(Wikipedia) and update checks (GitHub). Lookups and the update check are on by default; writing found tags
+into your files and sending listens to ListenBrainz are off until you turn them on. If you sign in to a Jellyfin server, Oxitune also talks to that server. Your music files never leave your PC.
 
 ## Build from source
 

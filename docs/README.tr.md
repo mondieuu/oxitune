@@ -33,6 +33,13 @@ Yönetici izni gerekmez. Kurucu Başlat menüsü ve masaüstü kısayolları ekl
 - **Her pencereye sığar.** Büyük ekranda geniş, pencereyi daraltınca telefon uygulaması kadar derli toplu.
 - **Kendi Jellyfin sunucunuz.** Giriş yapın; sunucudaki kitaplık ve çalma listeleri, bu bilgisayardan eklediğiniz klasörlerle birlikte görünür. Listelerde yaptığınız değişiklikler sunucuya kaydedilir, diğer cihazlarınızda da görünür. Şarkılar çalınmadan önce indirilir, sıradaki önceden hazırlanır.
 - **İndirmeler.** Bir listeyi, albümü ya da türü bilgisayarınızda tutun: özgün dosya olarak ya da daha az yer kaplayan 96, 128 veya 192 kbps kalitede.
+- **Boşluksuz çalma.** Şarkılar arada boşluk olmadan art arda çalar; isterseniz yumuşak geçiş (crossfade) açılır, ReplayGain etiketi olan dosyalarda ses düzeyi dengelenir. Çıkış aygıtı *Ayarlar*'dan seçilir.
+- **Kaldığınız yerden devam.** Oxitune'u yeniden açtığınızda son şarkı ve konumu geri gelir.
+- **Favoriler ve akıllı listeler.** Şarkıları favorilere ekleyin; *En çok dinlenenler*, *Son çalınanlar* ve *Son eklenenler* kendiliğinden dolar. Jellyfin'de favoriler ve dinlemeler sunucuyla eşitlenir; dinlemeler [ListenBrainz](https://listenbrainz.org)'e de gönderilebilir.
+- **Sıra.** *Sıradaki çal*, *Sıraya ekle* ve yeniden sıralanabilen *Sıradakiler* listesi.
+- **Sanatçılar, albümler, diskler.** Sanatçıya göre gezin; çok diskli albümler ve derlemeler bir arada kalır.
+- **Kitaplığınız güncel kalır.** Klasörler iki dakikada bir yeni ve silinmiş dosyalar için denetlenir. Kendi dosyalarınızın etiketlerini düzenleyin, M3U listelerini içe ya da dışa aktarın.
+- **Uyku zamanlayıcısı, bildirim alanı ve mini oynatıcı.** Müziği bir süre sonra ya da şarkının sonunda durdurun, pencere kapalıyken bildirim alanından çalmayı sürdürün ya da Oxitune'u hep üstte duran küçük bir pencereye küçültün.
 - **Çok sayıda biçim.** MP3, FLAC, OGG, WAV, AAC/M4A ve daha fazlası.
 - **Senkron şarkı sözleri.** `.lrc` dosyaları ve gömülü sözler okunur; eksik olanlar [lrclib.net](https://lrclib.net)'ten bulunabilir.
 - **İnternetten künye.** Eksik başlık, sanatçı, albüm ve kapak bulunur, sanatçı biyografisi gösterilir; düzeltilen etiketler dosyalara yazılabilir (ikisi de isteğe bağlı; sunucuya ait dosyalar hiç değiştirilmez).
@@ -65,16 +72,19 @@ bu depoda değil; geri kalan her şey standart bir Jellyfin sunucusuyla çalış
 | `Boşluk` | Oynat / duraklat |
 | `Ctrl` + `→` / `←` | Sonraki / önceki şarkı |
 | `Ctrl` + `↑` / `↓` | Ses aç / kıs |
+| `→` / `←` | 5 saniye ileri / geri sar |
 | `Ctrl` + `F` | Ara |
+| `Ctrl` + `M` | Mini oynatıcı |
 | `Esc` | Geri dön |
 | `Enter` / `Delete` | Seçili şarkıyı çal / listeden çıkar (*Modern* ve *Klasik* görünümler) |
 | Medya tuşları | Oynat/duraklat, sonraki, önceki |
 
 ## Gizlilik
 
-Oxitune yalnızca siz izin verdiğinizde internete bağlanır: şarkı sözleri (lrclib.net), künye ve kapaklar
-(iTunes Search API), biyografiler (Wikipedia) ve güncelleme denetimi (GitHub). Bir Jellyfin sunucusuna giriş yaparsanız o sunucuyla da konuşur. Çevrim içi aramalar
-*Ayarlar*'dan kapatılabilir; müzik dosyalarınız bilgisayarınızdan çıkmaz.
+Oxitune internete şunlar için bağlanır; her biri *Ayarlar*'dan kapatılabilir: şarkı sözleri (lrclib.net),
+künye ve kapaklar (iTunes Search API), biyografiler (Wikipedia) ve güncelleme denetimi (GitHub). Aramalar ve
+güncelleme denetimi varsayılan olarak açıktır; bulunan etiketleri dosyalara yazma ve dinlemeleri
+ListenBrainz'e gönderme siz açana kadar kapalıdır. Bir Jellyfin sunucusuna giriş yaparsanız o sunucuyla da konuşur. Müzik dosyalarınız bilgisayarınızdan çıkmaz.
 
 ## Kaynaktan derleme
 
