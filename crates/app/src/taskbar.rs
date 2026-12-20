@@ -10,6 +10,12 @@ pub enum ThumbCmd {
     Prev,
     PlayPause,
     Next,
+    /// Bildirim alanı simgesi: pencereyi geri getir.
+    Show,
+    /// Bildirim alanı menüsü: mini oynatıcıyı aç / kapat.
+    Mini,
+    /// Bildirim alanı menüsü: programdan çık.
+    Quit,
 }
 
 /// Windows medya kartında (ses katmanı / hızlı ayarlar) gösterilen parça bilgisi.
@@ -164,6 +170,8 @@ mod stub {
         pub fn set_media_keys(&mut self, _enabled: bool) {}
         pub fn set_media(&mut self, _info: Option<MediaInfo>) {}
         pub fn set_media_state(&mut self, _state: MediaState) {}
+        pub fn set_tray(&mut self, _visible: bool) {}
+        pub fn set_taskbar_button(&mut self, _visible: bool) {}
         pub fn take_error(&mut self) -> Option<String> {
             None
         }
@@ -188,7 +196,7 @@ mod imp {
     };
     use windows::Storage::Streams::RandomAccessStreamReference;
     use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
-    use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     };
@@ -199,10 +207,15 @@ mod imp {
         VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP,
     };
     use windows::Win32::UI::Shell::{
-        DefSubclassProc, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass, TaskbarList, THBF_ENABLED,
-        THBN_CLICKED, THB_FLAGS, THB_ICON, THB_TOOLTIP, THUMBBUTTON,
+        DefSubclassProc, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW, TaskbarList,
+        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, THBF_ENABLED, THBN_CLICKED, THB_FLAGS,
+        THB_ICON, THB_TOOLTIP, THUMBBUTTON,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{CreateIcon, RegisterWindowMessageW, HICON, WM_COMMAND, WM_HOTKEY, WM_NCDESTROY};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreateIcon, CreatePopupMenu, DestroyMenu, GetCursorPos, RegisterWindowMessageW, SetForegroundWindow,
+        TrackPopupMenu, HICON, MF_SEPARATOR, MF_STRING, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND,
+        WM_HOTKEY, WM_LBUTTONUP, WM_NCDESTROY, WM_RBUTTONUP,
+    };
 
     use super::glyphs::{self, Glyph};
     use super::{MediaInfo, MediaState, ThumbCmd};
@@ -219,6 +232,18 @@ mod imp {
         (0xB004, VK_MEDIA_STOP.0 as u32, ThumbCmd::Stop),
     ];
     const SUBCLASS_ID: usize = 0x0F17_E5C0;
+    /// Bildirim alanı simgesinin pencereye gönderdiği ileti ve simgenin kimliği.
+    const TRAY_MSG: u32 = WM_APP + 0x51;
+    const TRAY_ID: u32 = 1;
+    /// Bildirim alanı menüsü: (kimlik, komut).
+    const TRAY_MENU: [(usize, ThumbCmd); 6] = [
+        (1, ThumbCmd::PlayPause),
+        (2, ThumbCmd::Next),
+        (3, ThumbCmd::Prev),
+        (4, ThumbCmd::Mini),
+        (5, ThumbCmd::Show),
+        (6, ThumbCmd::Quit),
+    ];
 
     /// Pencere iş parçacığının dışından erişilen paylaşımlı durum.
     struct Shared {
@@ -260,6 +285,8 @@ mod imp {
         hwnd: HWND,
         media_keys: bool,
         media_state: Option<MediaState>,
+        tray: Option<HICON>,
+        button_hidden: bool,
     }
 
     impl Taskbar {
@@ -295,7 +322,7 @@ mod imp {
             if let Err(e) = init_media_controls(hwnd) {
                 report(&trf!("Could not start the Windows media card: {e}", "Windows medya kartı başlatılamadı: {e}"));
             }
-            Some(Taskbar { commands: rx, last_playing: false, hwnd, media_keys: false, media_state: None })
+            Some(Taskbar { commands: rx, last_playing: false, hwnd, media_keys: false, media_state: None, tray: None, button_hidden: false })
         }
 
         pub fn poll(&mut self) -> Vec<ThumbCmd> {
@@ -331,6 +358,67 @@ mod imp {
                     let _ = unsafe { UnregisterHotKey(self.hwnd, id) };
                 }
                 self.media_keys = false;
+            }
+        }
+
+        fn tray_data(&self, icon: HICON) -> NOTIFYICONDATAW {
+            let mut data = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.hwnd,
+                uID: TRAY_ID,
+                uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+                uCallbackMessage: TRAY_MSG,
+                hIcon: icon,
+                ..Default::default()
+            };
+            for (slot, unit) in data.szTip.iter_mut().zip("Oxitune".encode_utf16()) {
+                *slot = unit;
+            }
+            data
+        }
+
+        /// Bildirim alanı (sistem tepsisi) simgesini gösterir ya da kaldırır.
+        /// Sol tık pencereyi geri getirir, sağ tık menüyü açar.
+        pub fn set_tray(&mut self, visible: bool) {
+            if visible == self.tray.is_some() {
+                return;
+            }
+            match self.tray.take() {
+                Some(icon) => unsafe {
+                    let _ = Shell_NotifyIconW(NIM_DELETE, &self.tray_data(icon));
+                },
+                None => {
+                    let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as usize;
+                    let size = (16 * dpi).div_ceil(96).clamp(16, 64);
+                    // Logo RGBA üretilir; simge BGRA ister.
+                    let mut pixels = crate::logo::render_rgba(size);
+                    pixels.chunks_exact_mut(4).for_each(|px| px.swap(0, 2));
+                    let mask = vec![0u8; size.div_ceil(16) * 2 * size];
+                    let icon = unsafe { CreateIcon(None, size as i32, size as i32, 1, 32, mask.as_ptr(), pixels.as_ptr()) };
+                    let Ok(icon) = icon else { return };
+                    if unsafe { Shell_NotifyIconW(NIM_ADD, &self.tray_data(icon)) }.as_bool() {
+                        self.tray = Some(icon);
+                    } else {
+                        report(tr("Could not add the tray icon", "Bildirim alanı simgesi eklenemedi"));
+                    }
+                }
+            }
+        }
+
+        /// Pencerenin görev çubuğundaki düğmesini gizler ya da geri getirir
+        /// (pencere bildirim alanına küçültüldüğünde).
+        pub fn set_taskbar_button(&mut self, visible: bool) {
+            if visible != self.button_hidden {
+                return;
+            }
+            let hwnd = self.hwnd;
+            let done = CONTROLS.with(|c| {
+                c.borrow().as_ref().is_some_and(|controls| unsafe {
+                    if visible { controls.list.AddTab(hwnd) } else { controls.list.DeleteTab(hwnd) }.is_ok()
+                })
+            });
+            if done {
+                self.button_hidden = !visible;
             }
         }
 
@@ -583,6 +671,32 @@ mod imp {
         })
     }
 
+    /// Bildirim alanı simgesinin sağ tık menüsünü açar; seçilen komutu döndürür.
+    unsafe fn tray_menu(hwnd: HWND) -> Option<ThumbCmd> {
+        let menu = CreatePopupMenu().ok()?;
+        let labels = [
+            tr("Play / Pause", "Çal / Duraklat"),
+            tr("Next", "Sonraki"),
+            tr("Previous", "Önceki"),
+            tr("Mini player", "Mini oynatıcı"),
+            tr("Show Oxitune", "Oxitune'u göster"),
+            tr("Exit", "Çıkış"),
+        ];
+        for ((id, _), label) in TRAY_MENU.iter().zip(labels) {
+            if *id == 4 || *id == 6 {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            }
+            let _ = AppendMenuW(menu, MF_STRING, *id, &HSTRING::from(label));
+        }
+        let mut at = POINT::default();
+        let _ = GetCursorPos(&mut at);
+        // Menü, dışına tıklanınca kapansın diye pencere öne alınmalıdır.
+        let _ = SetForegroundWindow(hwnd);
+        let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, 0, hwnd, None);
+        let _ = DestroyMenu(menu);
+        TRAY_MENU.iter().find(|(id, _)| *id as i32 == picked.0).map(|(_, command)| *command)
+    }
+
     unsafe extern "system" fn subclass_proc(
         hwnd: HWND,
         msg: u32,
@@ -616,7 +730,26 @@ mod imp {
                 shared.ctx.request_repaint();
                 return LRESULT(0);
             }
+        } else if msg == TRAY_MSG {
+            let command = match lparam.0 as u32 {
+                WM_LBUTTONUP => Some(ThumbCmd::Show),
+                WM_RBUTTONUP => tray_menu(hwnd),
+                _ => None,
+            };
+            if let (Some(command), Some(shared)) = (command, SHARED.get()) {
+                let _ = lock(&shared.commands).send(command);
+                shared.ctx.request_repaint();
+            }
+            return LRESULT(0);
         } else if msg == WM_NCDESTROY {
+            // Simge, pencere kapandıktan sonra bildirim alanında asılı kalmasın.
+            let data = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: TRAY_ID,
+                ..Default::default()
+            };
+            let _ = Shell_NotifyIconW(NIM_DELETE, &data);
             let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), id);
         }
         DefSubclassProc(hwnd, msg, wparam, lparam)

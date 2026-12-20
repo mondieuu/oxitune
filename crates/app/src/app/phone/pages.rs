@@ -228,6 +228,8 @@ impl App {
                     ..Default::default()
                 },
                 Item::check(tr("Capture media keys globally", "Medya tuşlarını genel olarak yakala"), self.global_media_keys),
+                Item::check(tr("Keep playing in the tray when closed", "Kapatılınca bildirim alanında çalmayı sürdür"), self.close_to_tray),
+                Item::action(tr("Mini player (Ctrl+M)", "Mini oynatıcı (Ctrl+M)")),
             ];
             match s.group(tr("This PC", "Bu bilgisayar"), &sound) {
                 Some(0) => self.show_eq = !self.show_eq,
@@ -237,6 +239,11 @@ impl App {
                     self.queue_tag_writes();
                 }
                 Some(3) => self.open_sheet(Sheet::Name { purpose: NameFor::Token, text: self.listenbrainz.clone() }),
+                Some(5) => self.set_close_to_tray(!self.close_to_tray),
+                Some(6) => {
+                    self.phone.settings.set(false, &ctx);
+                    self.set_mini(true);
+                }
                 Some(_) => {
                     self.global_media_keys = !self.global_media_keys;
                     let enabled = self.global_media_keys;

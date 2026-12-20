@@ -114,6 +114,8 @@ pub(crate) struct TagEditor {
 
 /// Kitaplık klasörleri bu aralıkla yeni ve silinmiş dosyalar için denetlenir.
 const WATCH_INTERVAL: Duration = Duration::from_secs(120);
+/// Mini oynatıcının pencere boyutu.
+const MINI_SIZE: egui::Vec2 = egui::vec2(380.0, 138.0);
 /// Bu kadar yeni değişmiş dosya (kopyalanıyor olabilir) bir sonraki tura bırakılır.
 const SETTLE_TIME: Duration = Duration::from_secs(10);
 
@@ -238,6 +240,15 @@ pub struct App {
     touched: bool,
     upcoming: Option<Upcoming>,
     watch_at: Option<std::time::Instant>,
+    /// Pencere kapatılınca program bildirim alanında çalışmayı sürdürsün mü?
+    pub(crate) close_to_tray: bool,
+    /// Pencere şu an bildirim alanına küçültülmüş mü?
+    in_tray: bool,
+    /// Gerçekten çıkılıyor (kapatma, bildirim alanına küçültmeye çevrilmez).
+    quitting: bool,
+    /// Mini oynatıcı açık mı ve açılmadan önceki pencere boyutu.
+    pub(crate) mini: bool,
+    before_mini: Option<egui::Vec2>,
     watching: bool,
     tag_editor: Option<TagEditor>,
     /// Favoriler, çalma sayıları ve son çalınma zamanları.
@@ -373,6 +384,11 @@ impl App {
             touched: false,
             upcoming: None,
             watch_at: None,
+            close_to_tray: saved.close_to_tray,
+            in_tray: false,
+            quitting: false,
+            mini: false,
+            before_mini: None,
             watching: false,
             tag_editor: None,
             stats: saved.stats,
@@ -398,6 +414,7 @@ impl App {
         // Medya tuşları (görev çubuğu penceresi hazır olduktan sonra).
         let global_media_keys = app.global_media_keys;
         if let Some(taskbar) = app.taskbar.as_mut() {
+            taskbar.set_tray(app.close_to_tray);
             taskbar.set_media_keys(global_media_keys);
         }
         // "Birlikte aç" / komut satırı: verilen dosya ve klasörleri ekle, ilkini çal.
@@ -465,6 +482,7 @@ impl App {
             server: self.server.connection.clone(),
             device_id: self.server.device_id.clone(),
             stats: self.stats.clone(),
+            close_to_tray: self.close_to_tray,
             listenbrainz: self.listenbrainz.clone(),
             crossfade_secs: self.crossfade_secs,
             normalize: self.normalize,
@@ -1033,6 +1051,143 @@ impl App {
             let tracks = added.iter().filter(|p| settled(p)).map(|p| Track::from_path(p)).collect();
             let _ = tx.send(BgMsg::Watched { tracks, gone });
             ctx.request_repaint();
+        });
+    }
+
+    // ---- bildirim alanı ve mini oynatıcı -------------------------------------------
+
+    /// Programdan gerçekten çıkar (bildirim alanına küçültme ayarı açık olsa da).
+    pub(crate) fn quit(&mut self) {
+        self.quitting = true;
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    pub(crate) fn set_close_to_tray(&mut self, on: bool) {
+        self.close_to_tray = on;
+        if let Some(taskbar) = self.taskbar.as_mut() {
+            taskbar.set_tray(on);
+        }
+    }
+
+    /// Bildirim alanındaki pencereyi geri getirir.
+    fn show_window(&mut self) {
+        self.in_tray = false;
+        if let Some(taskbar) = self.taskbar.as_mut() {
+            taskbar.set_taskbar_button(true);
+        }
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// Pencere kapatılmak istendiğinde: ayar açıksa program kapanmaz, bildirim
+    /// alanına küçülür ve çalmayı sürdürür. Pencere gizlenmez, simge durumuna
+    /// alınıp görev çubuğu düğmesi kaldırılır; böylece arayüz döngüsü (sıradaki
+    /// parçaya geçiş, eşitleme) çalışmaya devam eder.
+    fn tray_tick(&mut self, ctx: &egui::Context) {
+        let (closing, minimized) = ctx.input(|i| (i.viewport().close_requested(), i.viewport().minimized.unwrap_or(false)));
+        if closing && self.close_to_tray && !self.quitting && self.taskbar.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            if let Some(taskbar) = self.taskbar.as_mut() {
+                taskbar.set_taskbar_button(false);
+            }
+            self.in_tray = true;
+        } else if self.in_tray && !minimized && !closing {
+            // Pencere başka bir yoldan (Alt+Tab) geri geldi.
+            let settled = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+            if settled {
+                self.show_window();
+            }
+        }
+    }
+
+    /// Mini oynatıcı: her zaman üstte duran küçük bir pencere.
+    pub(crate) fn set_mini(&mut self, on: bool) {
+        if on == self.mini {
+            return;
+        }
+        self.mini = on;
+        let ctx = self.ctx.clone();
+        let send = |command| ctx.send_viewport_cmd(command);
+        if on {
+            self.before_mini = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
+            self.settings_open = false;
+            self.show_eq = false;
+            self.show_plugins = false;
+            send(egui::ViewportCommand::Maximized(false));
+            send(egui::ViewportCommand::MinInnerSize(MINI_SIZE));
+            send(egui::ViewportCommand::InnerSize(MINI_SIZE));
+            send(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        } else {
+            send(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            send(egui::ViewportCommand::MinInnerSize(egui::vec2(400.0, 560.0)));
+            send(egui::ViewportCommand::InnerSize(self.before_mini.take().unwrap_or(egui::vec2(1120.0, 780.0))));
+        }
+    }
+
+    fn ui_mini_player(&mut self, ctx: &egui::Context) {
+        let frame = egui::Frame::none().fill(ctx.style().visuals.panel_fill).inner_margin(10.0);
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            let track = self.now_playing.clone();
+            ui.horizontal(|ui| {
+                let side = (ui.available_height() - 22.0).clamp(40.0, 96.0);
+                let (cover, _) = ui.allocate_exact_size(egui::vec2(side, side), Sense::hover());
+                match &self.cover {
+                    Some(texture) => {
+                        egui::Image::new(texture).rounding(6.0).paint_at(ui, cover);
+                    }
+                    None => {
+                        ui.painter().rect_filled(cover, 6.0, ui.visuals().faint_bg_color);
+                    }
+                }
+                ui.vertical(|ui| {
+                    let (title, artist) = match &track {
+                        Some(track) => (track.title.clone(), track.artist_or_unknown().to_string()),
+                        None => (crate::APP_NAME.to_string(), tr("Nothing is playing", "Çalan bir şey yok").to_string()),
+                    };
+                    ui.add(egui::Label::new(RichText::new(title).strong().size(15.0)).truncate());
+                    ui.add(egui::Label::new(RichText::new(artist).weak()).truncate());
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        let big = |s: &str| RichText::new(s).size(18.0);
+                        if ui.button(big("⏮")).on_hover_text(tr("Previous", "Önceki")).clicked() {
+                            self.step(false, false);
+                        }
+                        let icon = if self.state == PlayState::Playing { "⏸" } else { "▶" };
+                        if ui.button(big(icon)).clicked() {
+                            self.toggle_play();
+                        }
+                        if ui.button(big("⏭")).on_hover_text(tr("Next", "Sonraki")).clicked() {
+                            self.step(true, false);
+                        }
+                        if let Some(track) = &track {
+                            let loved = self.stats.is_favorite(track);
+                            if ui.button(big(if loved { "♥" } else { "♡" })).on_hover_text(tr("Favorite", "Favori")).clicked() {
+                                self.toggle_favorite(track);
+                            }
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button(big("⤢")).on_hover_text(tr("Back to the full window (Ctrl+M)", "Tam pencereye dön (Ctrl+M)")).clicked() {
+                                self.set_mini(false);
+                            }
+                        });
+                    });
+                });
+            });
+            let duration = track.as_ref().map_or(0.0, |t| t.duration_secs);
+            let active = self.state != PlayState::Stopped && duration > 0.0;
+            let mut shown = self.seek_preview.unwrap_or_else(|| self.position()).min(duration.max(0.0));
+            ui.spacing_mut().slider_width = ui.available_width();
+            let response = ui.add_enabled(active, egui::Slider::new(&mut shown, 0.0..=duration.max(0.1)).show_value(false));
+            if response.dragged() {
+                self.seek_preview = Some(shown);
+            }
+            if response.drag_stopped() || (response.changed() && !response.dragged()) {
+                self.seek_preview = None;
+                if let Some(Err(e)) = self.engine.as_ref().map(|engine| engine.seek(shown)) {
+                    self.status = e;
+                }
+            }
         });
     }
 
@@ -1625,6 +1780,12 @@ impl App {
                 ThumbCmd::Prev => self.step(false, false),
                 ThumbCmd::PlayPause => self.toggle_play(),
                 ThumbCmd::Next => self.step(true, false),
+                ThumbCmd::Show => self.show_window(),
+                ThumbCmd::Mini => {
+                    self.show_window();
+                    self.set_mini(!self.mini);
+                }
+                ThumbCmd::Quit => self.quit(),
             }
         }
         let playing = self.state == PlayState::Playing;
@@ -1654,7 +1815,10 @@ impl App {
                 self.scan(dropped, target);
             }
         }
-        if self.is_phone() {
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::M)) {
+            self.set_mini(!self.mini);
+        }
+        if self.is_phone() && !self.mini {
             self.phone_keys(ctx);
         }
 
@@ -1775,7 +1939,7 @@ impl App {
                 }
                 ui.separator();
                 if ui.button(tr("Exit", "Çıkış")).clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.quit();
                 }
             });
             ui.menu_button(tr("Library", "Kütüphane"), |ui| {
@@ -1847,6 +2011,11 @@ impl App {
                     }
                 }
                 ui.checkbox(&mut self.show_eq, tr("Equalizer", "Ekolayzır"));
+                ui.separator();
+                if ui.button(tr("Mini player (Ctrl+M)", "Mini oynatıcı (Ctrl+M)")).clicked() {
+                    ui.close_menu();
+                    self.set_mini(true);
+                }
             });
             ui.menu_button(tr("Plugins", "Eklentiler"), |ui| {
                 if ui.button(tr("Equalizer…", "Ekolayzır…")).clicked() {
@@ -2769,6 +2938,7 @@ impl eframe::App for App {
             self.rebuild_library_tree();
         }
         self.server_tick();
+        self.tray_tick(ctx);
         self.handle_input(ctx);
         if ctx.input(|i| !i.raw.events.is_empty()) {
             self.touched = true;
@@ -2783,7 +2953,9 @@ impl eframe::App for App {
         self.sleep_tick();
         self.watch_tick();
 
-        if self.is_phone() {
+        if self.mini {
+            self.ui_mini_player(ctx);
+        } else if self.is_phone() {
             self.ui_phone(ctx);
         } else if self.theme.is_modern() {
             self.ui_modern(ctx);

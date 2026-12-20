@@ -86,7 +86,7 @@ impl App {
                     self.update.message =
                         tr("Installing… Oxitune will restart", "Kuruluyor… Oxitune yeniden başlayacak").to_string();
                     // Kurulum programı, uygulama kapanınca dosyaları değiştirir ve yeniden başlatır.
-                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.quit();
                 }
                 Err(e) => {
                     self.update.message =
@@ -220,6 +220,22 @@ impl App {
                 "Dinlediklerini oraya göndermek için listenbrainz.org/settings sayfasındaki belirteci yapıştır.",
             ));
         });
+
+        heading(ui, tr("Window", "Pencere"));
+        let mut tray = self.close_to_tray;
+        if ui
+            .checkbox(&mut tray, tr("Keep playing in the tray when the window is closed", "Pencere kapatılınca bildirim alanında çalmayı sürdür"))
+            .on_hover_text(tr(
+                "Click the tray icon to bring the window back; right-click it for the menu and Exit.",
+                "Pencereyi geri getirmek için bildirim alanındaki simgeye tıkla; menü ve Çıkış için sağ tıkla.",
+            ))
+            .changed()
+        {
+            self.set_close_to_tray(tray);
+        }
+        if ui.button(tr("Mini player (Ctrl+M)", "Mini oynatıcı (Ctrl+M)")).clicked() {
+            self.set_mini(true);
+        }
 
         heading(ui, tr("Keyboard", "Klavye"));
         if ui

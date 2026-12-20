@@ -85,6 +85,8 @@ pub struct SavedState {
     pub stats: Stats,
     /// ListenBrainz kullanıcı belirteci (diske şifreli yazılır); boşsa bildirim yapılmaz.
     pub listenbrainz: String,
+    /// Pencere kapatılınca bildirim alanında çalışmayı sürdür.
+    pub close_to_tray: bool,
 }
 
 impl Default for SavedState {
@@ -121,6 +123,7 @@ impl Default for SavedState {
             resume: None,
             stats: Stats::default(),
             listenbrainz: String::new(),
+            close_to_tray: false,
         }
     }
 }
