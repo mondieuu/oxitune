@@ -101,9 +101,70 @@ pub fn search_query(track: &Track) -> Option<String> {
     (query.chars().count() >= 3).then_some(query)
 }
 
-/// iTunes yanıtından, süresi parçayla uyuşan ilk şarkıyı seçer. Süre
-/// bilinmiyorsa en alakalı (ilk) sonuç alınır.
-pub fn pick_match(json: &str, duration_secs: f64) -> Result<Option<OnlineInfo>, String> {
+/// Karşılaştırma için metnin kelimeleri: küçük harf, aksansız, noktalamasız.
+/// `skip_brackets`: "(Remastered)" gibi parantez içi ekler sayılmaz.
+fn words(text: &str, skip_brackets: bool) -> Vec<String> {
+    let mut plain = String::with_capacity(text.len());
+    let mut depth = 0usize;
+    for c in oxitune_core::fold(text).chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ if skip_brackets && depth > 0 => {}
+            c if c.is_alphanumeric() => plain.push(match c {
+                'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+                'é' | 'è' | 'ê' | 'ë' => 'e',
+                'í' | 'ì' | 'î' | 'ï' => 'i',
+                'ó' | 'ò' | 'ô' | 'õ' => 'o',
+                'ú' | 'ù' | 'û' => 'u',
+                'ñ' => 'n',
+                other => other,
+            }),
+            _ => plain.push(' '),
+        }
+    }
+    plain.split_whitespace().map(str::to_string).collect()
+}
+
+/// `part` boş değil ve bütün kelimeleri `whole` içinde geçiyor mu?
+fn all_in(part: &[String], whole: &[String]) -> bool {
+    !part.is_empty() && part.iter().all(|word| whole.contains(word))
+}
+
+/// Bulunan şarkı gerçekten aranan parça mı? Süre tek başına yetmez: aynı
+/// uzunlukta başka bir şarkının bilgileri (ve açıksa etiketleri) parçaya
+/// yazılmasın diye ad da karşılaştırılır. Dönen: sanatçı da doğrulandı mı.
+fn names_match(track: &Track, found_title: &str, found_artist: &str) -> Option<bool> {
+    let artist = words(found_artist, false);
+    if !track.title_is_file_name() {
+        // Etiketteki başlığın bütün kelimeleri bulunan başlıkta geçmeli
+        // ("Firuze (Canlı)" için stüdyo kaydı "Firuze" kabul edilmez).
+        if !all_in(&words(&track.title, false), &words(found_title, false)) {
+            return None;
+        }
+        if track.artist.is_empty() {
+            return Some(false);
+        }
+        let wanted = words(&track.artist, false);
+        return (all_in(&wanted, &artist) || all_in(&artist, &wanted)).then_some(true);
+    }
+    // Etiket yok: dosya adı bulunan başlığı içermeli; başlık dışında kalan
+    // kelimeler varsa ("Tarkan - Kuzu Kuzu") sanatçıya ait olmalı.
+    let query = words(&clean_file_name(&track.path.file_stem()?.to_string_lossy()), false);
+    let title = words(found_title, true);
+    if !all_in(&title, &query) {
+        return None;
+    }
+    let extra = query.iter().any(|word| !title.contains(word));
+    let by_artist = artist.iter().any(|word| query.contains(word));
+    (!extra || by_artist).then_some(extra && by_artist)
+}
+
+/// iTunes yanıtından parçayla eşleşen ilk şarkıyı seçer: adı uymalı, süresi
+/// biliniyorsa o da uymalı. Sanatçı doğrulanamıyorsa (yalnızca başlık
+/// biliniyorsa) süre de bilinmeli ve uymalıdır; yoksa hiçbir şey seçilmez.
+pub fn pick_match(json: &str, track: &Track) -> Result<Option<OnlineInfo>, String> {
+    let duration_secs = track.duration_secs;
     let value: serde_json::Value =
         serde_json::from_str(json).map_err(|e| trf!("Could not parse the response: {e}", "Yanıt anlaşılamadı: {e}"))?;
     let results = value.get("results").and_then(|r| r.as_array()).cloned().unwrap_or_default();
@@ -114,8 +175,13 @@ pub fn pick_match(json: &str, duration_secs: f64) -> Result<Option<OnlineInfo>, 
             continue;
         }
         let found_secs = item.get("trackTimeMillis").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0;
-        if duration_secs > 0.0 && found_secs > 0.0 && (found_secs - duration_secs).abs() > DURATION_TOLERANCE_SECS {
+        let timed = duration_secs > 0.0 && found_secs > 0.0;
+        if timed && (found_secs - duration_secs).abs() > DURATION_TOLERANCE_SECS {
             continue;
+        }
+        match names_match(track, &text("trackName"), &text("artistName")) {
+            Some(artist_confirmed) if artist_confirmed || timed => {}
+            _ => continue,
         }
         let title = text("trackName");
         if title.is_empty() {
@@ -147,7 +213,7 @@ pub fn lookup(track: &Track) -> Result<Option<OnlineInfo>, String> {
             SEARCH_URL,
             &[("term", query.as_str()), ("media", "music"), ("entity", "song"), ("limit", "10"), ("country", country)],
         )?;
-        if let Some(info) = body.as_deref().map(|b| pick_match(b, track.duration_secs)).transpose()?.flatten() {
+        if let Some(info) = body.as_deref().map(|b| pick_match(b, track)).transpose()?.flatten() {
             return Ok(Some(info));
         }
     }
@@ -168,9 +234,14 @@ mod tests {
         {"wrapperType":"track","kind":"song","artistName":"Sanatçı","collectionName":"Albüm","trackName":"Şarkı","trackTimeMillis":203500,"trackNumber":3,"releaseDate":"2001-01-25T12:00:00Z","primaryGenreName":"Pop","artworkUrl100":"https://x/b/100x100bb.jpg"}
     ]}"#;
 
+    fn song(path: &str, title: &str, artist: &str, secs: f64) -> Track {
+        Track { path: path.into(), title: title.into(), artist: artist.into(), duration_secs: secs, ..Default::default() }
+    }
+
     #[test]
     fn picks_the_song_with_matching_duration() {
-        let info = pick_match(RESPONSE, 200.0).unwrap().unwrap();
+        let tagged = |secs| song("m/x.mp3", "Şarkı", "Sanatçı", secs);
+        let info = pick_match(RESPONSE, &tagged(200.0)).unwrap().unwrap();
         assert_eq!(info.album, "Albüm");
         assert_eq!(info.year, Some(2001));
         assert_eq!(info.track_no, Some(3));
@@ -178,11 +249,36 @@ mod tests {
         assert_eq!(info.artwork_url.as_deref(), Some("https://x/b/600x600bb.jpg"));
 
         // Süre bilinmiyorsa ilk şarkı (klip değil).
-        assert_eq!(pick_match(RESPONSE, 0.0).unwrap().unwrap().album, "Remixler");
+        assert_eq!(pick_match(RESPONSE, &tagged(0.0)).unwrap().unwrap().album, "Remixler");
         // Hiçbiri uymuyorsa yanlış bilgi doldurma.
-        assert_eq!(pick_match(RESPONSE, 60.0).unwrap(), None);
-        assert_eq!(pick_match(r#"{"resultCount":0,"results":[]}"#, 0.0).unwrap(), None);
-        assert!(pick_match("bozuk", 0.0).is_err());
+        assert_eq!(pick_match(RESPONSE, &tagged(60.0)).unwrap(), None);
+        assert_eq!(pick_match(r#"{"resultCount":0,"results":[]}"#, &tagged(0.0)).unwrap(), None);
+        assert!(pick_match("bozuk", &tagged(0.0)).is_err());
+    }
+
+    #[test]
+    fn a_matching_duration_alone_is_not_enough() {
+        let pick = |track: &Track| pick_match(RESPONSE, track).unwrap().map(|info| info.album);
+        // Aynı uzunlukta başka bir şarkı ya da başka bir sanatçı.
+        assert_eq!(pick(&song("m/x.mp3", "Bambaşka", "Sanatçı", 203.0)), None);
+        assert_eq!(pick(&song("m/x.mp3", "Şarkı", "Başkası", 203.0)), None);
+        // Başka bir kayıt (canlı) stüdyo kaydıyla doldurulmaz.
+        assert_eq!(pick(&song("m/x.mp3", "Şarkı (Canlı)", "Sanatçı", 203.0)), None);
+        // Yazım farkı ve ortak sanatçılar eşleşmeyi bozmaz.
+        assert_eq!(pick(&song("m/x.mp3", "SARKI", "sanatci, Konuk", 203.0)).as_deref(), Some("Albüm"));
+
+        // Sanatçısı bilinmeyen başlık: süre uyuyorsa kabul, bilinmiyorsa değil.
+        assert_eq!(pick(&song("m/x.mp3", "Şarkı", "", 203.0)).as_deref(), Some("Albüm"));
+        assert_eq!(pick(&song("m/x.mp3", "Şarkı", "", 0.0)), None);
+
+        // Etiketsiz dosya: ad başlığı (ve varsa sanatçıyı) içermeli.
+        let file = |name: &str, secs| song(&format!("m/{name}.mp3"), name, "", secs);
+        assert_eq!(pick(&file("03 - Sanatçı - Şarkı (Official Video)", 203.0)).as_deref(), Some("Albüm"));
+        assert_eq!(pick(&file("Sanatçı - Şarkı", 0.0)).as_deref(), Some("Remixler"));
+        assert_eq!(pick(&file("sarki", 203.0)).as_deref(), Some("Albüm"));
+        assert_eq!(pick(&file("sarki", 0.0)), None);
+        assert_eq!(pick(&file("sarki_final_v2", 203.0)), None);
+        assert_eq!(pick(&file("Kayıt 2019", 203.0)), None);
     }
 
     #[test]

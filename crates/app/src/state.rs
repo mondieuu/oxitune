@@ -4,7 +4,8 @@
 #[allow(unused_imports)]
 use oxitune_core::{tr, trf};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use oxitune_core::{Lang, Library, PlaybackOrder, Playlist, PlaylistKind};
 use oxitune_plugins::jellyfin::Connection;
@@ -77,7 +78,8 @@ impl Default for SavedState {
             show_visualizer: true,
             vis_mode: VisMode::Spectrum,
             auto_online: true,
-            write_tags: true,
+            // Müzik dosyalarını değiştirdiği için kullanıcı açmadıkça kapalıdır.
+            write_tags: false,
             auto_update_check: true,
             theme: ThemeKind::default(),
             // Telefondaki gibi: ayarlardan değiştirilene dek Türkçe.
@@ -144,14 +146,38 @@ fn state_file() -> PathBuf {
     data_dir().join("state.json")
 }
 
+/// Aynı anda iki kayıt (arka plandaki ve kapanıştaki) geçici dosyada çakışmasın.
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Durum dosyasını okur. Dosya var ama anlaşılamıyorsa (yarım yazılmış, elle
+/// bozulmuş) `None` döner ve dosyanın bir kopyası `state.broken.json` olarak
+/// saklanır: sonraki kayıt listeleri ve kitaplığı geri getirilemez biçimde
+/// ezmesin.
+fn read_state(file: &Path) -> Option<SavedState> {
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            eprintln!("Durum okunamadı: {e}");
+            return None;
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    // Not Defteri gibi düzenleyiciler dosyanın başına BOM ekleyebilir.
+    match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+        Ok(state) => Some(state),
+        Err(e) => {
+            eprintln!("Durum dosyası bozuk: {e}");
+            let _ = std::fs::copy(file, file.with_file_name("state.broken.json"));
+            None
+        }
+    }
+}
+
 impl SavedState {
     /// Kayıt yoksa ya da okunamıyorsa varsayılan durumla başlar.
     pub fn load() -> SavedState {
-        let mut state: SavedState = std::fs::read_to_string(state_file())
-            .ok()
-            // Not Defteri gibi düzenleyiciler dosyanın başına BOM ekleyebilir.
-            .and_then(|text| serde_json::from_str(text.trim_start_matches('\u{feff}')).ok())
-            .unwrap_or_default();
+        let mut state: SavedState = read_state(&state_file()).unwrap_or_default();
         if state.playlists.is_empty() {
             state.playlists.push(Playlist::new(tr("Default", "Varsayılan")));
         }
@@ -175,7 +201,30 @@ impl SavedState {
     }
 
     /// Yarım yazılmış dosya bırakmamak için önce geçici dosyaya yazar.
-    pub fn save(mut self) -> Result<(), String> {
+    pub fn save(self) -> Result<(), String> {
+        let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        self.write()
+    }
+
+    /// Durum son kayıttan beri değiştiyse kaydeder (aralıklı kayıt için).
+    /// `last`: en son yazılan durumun özeti. Yazıldıysa `true` döner.
+    pub fn save_if_changed(self, last: &Mutex<Option<u64>>) -> Result<bool, String> {
+        use std::hash::{Hash, Hasher};
+        let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Şifreli belirteç her seferinde farklı çıktığından özet, şifrelemeden önce alınır.
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        serde_json::to_string(&self).map_err(|e| e.to_string())?.hash(&mut hasher);
+        let digest = hasher.finish();
+        let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == Some(digest) {
+            return Ok(false);
+        }
+        self.write()?;
+        *last = Some(digest);
+        Ok(true)
+    }
+
+    fn write(mut self) -> Result<(), String> {
         self.server = self.server.take().and_then(|c| crate::secret::seal(&c.token).map(|token| Connection { token, ..c }));
         let file = state_file();
         let dir = file.parent().ok_or(tr("Could not determine the data folder", "Veri klasörü belirlenemedi"))?;
@@ -209,5 +258,30 @@ mod tests {
         std::fs::create_dir_all(&fresh).unwrap();
         assert_eq!(resolve_data_dir(&fresh), fresh.join("oxitune-data"));
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_broken_state_file_is_kept_as_a_backup() {
+        let dir = std::env::temp_dir().join(format!("oxitune-broken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("state.json");
+        // Dosya yoksa yedek de oluşmaz.
+        assert!(read_state(&file).is_none());
+        assert!(!dir.join("state.broken.json").exists());
+
+        std::fs::write(&file, "\u{feff}{\"volume\":0.5}").unwrap();
+        assert_eq!(read_state(&file).map(|s| s.volume), Some(0.5));
+        assert!(!dir.join("state.broken.json").exists());
+
+        std::fs::write(&file, "{\"playlists\":[{\"name\":\"Yarım").unwrap();
+        assert!(read_state(&file).is_none());
+        let backup = std::fs::read_to_string(dir.join("state.broken.json")).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(backup.contains("Yarım"));
+    }
+
+    #[test]
+    fn tags_are_not_written_unless_the_user_asks() {
+        assert!(!SavedState::default().write_tags);
     }
 }

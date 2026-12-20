@@ -35,6 +35,8 @@ use phone::QUEUE;
 const ACCENT: Color32 = Color32::from_rgb(240, 160, 60);
 /// Filtreli kütüphane görünümünde çizilen en fazla satır.
 const MAX_FILTER_ROWS: usize = 500;
+/// Değişen durum en geç bu kadar sonra diske yazılır.
+const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PlayState {
@@ -176,6 +178,11 @@ pub struct App {
     renaming: Option<(usize, String)>,
     status: String,
     rng: u64,
+    /// Son aralıklı kayıttan beri bir şey olmuş olabilir mi (girdi, arka plan iletisi)?
+    touched: bool,
+    last_autosave: std::time::Instant,
+    /// En son yazılan durumun özeti; değişmediyse diske yazılmaz.
+    saved_digest: Arc<Mutex<Option<u64>>>,
 }
 
 impl App {
@@ -283,6 +290,9 @@ impl App {
             renaming: None,
             status,
             rng: seed | 1,
+            touched: false,
+            last_autosave: std::time::Instant::now(),
+            saved_digest: Default::default(),
         };
 
         enrich::register_server_images(&app.library.tracks, &app.playlists);
@@ -307,6 +317,27 @@ impl App {
     }
 
     fn save_state(&self) -> Result<(), String> {
+        self.snapshot().save()
+    }
+
+    /// Listeler, kitaplık ve ayarlar yalnızca kapanışta yazılırsa çökme ya da
+    /// elektrik kesintisinde kaybolur; bu yüzden değiştikçe arka planda da
+    /// kaydedilir. Boştayken (girdi ve ileti yokken) hiçbir şey yapmaz.
+    fn autosave_tick(&mut self) {
+        if !self.touched || self.last_autosave.elapsed() < AUTOSAVE_INTERVAL {
+            return;
+        }
+        self.touched = false;
+        self.last_autosave = std::time::Instant::now();
+        let (snapshot, digest) = (self.snapshot(), self.saved_digest.clone());
+        std::thread::spawn(move || {
+            if let Err(e) = snapshot.save_if_changed(&digest) {
+                eprintln!("Durum kaydedilemedi: {e}");
+            }
+        });
+    }
+
+    fn snapshot(&self) -> SavedState {
         SavedState {
             // Dinamik sekmelerin parçaları kütüphaneden yeniden üretilir.
             playlists: self
@@ -337,7 +368,6 @@ impl App {
             server: self.server.connection.clone(),
             device_id: self.server.device_id.clone(),
         }
-        .save()
     }
 
     fn next_random(&mut self) -> u64 {
@@ -375,6 +405,7 @@ impl App {
 
     fn poll_background(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
+            self.touched = true;
             match msg {
                 BgMsg::Scanned { target, tracks } => {
                     self.pending_scans = self.pending_scans.saturating_sub(1);
@@ -1970,6 +2001,10 @@ impl eframe::App for App {
         }
         self.server_tick();
         self.handle_input(ctx);
+        if ctx.input(|i| !i.raw.events.is_empty()) {
+            self.touched = true;
+        }
+        self.autosave_tick();
 
         if self.state == PlayState::Playing && self.engine.as_ref().is_some_and(|e| e.finished()) {
             self.step(true, true);
@@ -2071,6 +2106,10 @@ impl eframe::App for App {
         } else if self.server.connected() {
             // Aralıklı eşitleme için ara sıra uyan.
             ctx.request_repaint_after(Duration::from_secs(60));
+        }
+        if self.touched {
+            // Son değişiklikten sonra pencere boşta kalsa da kayıt yapılsın.
+            ctx.request_repaint_after(AUTOSAVE_INTERVAL);
         }
     }
 

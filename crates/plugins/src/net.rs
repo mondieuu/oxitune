@@ -15,6 +15,21 @@ fn agent(timeout: Duration) -> Result<ureq::Agent, String> {
         .build())
 }
 
+/// Dosya indirmeleri için istemci. `timeout` bütün isteği sınırlar; büyük bir
+/// dosya (kurulum programı) yavaş bağlantıda o sürede inemez. Bu yüzden
+/// yalnızca bağlanma ve veri gelmeden geçen süre sınırlanır: indirme ilerledikçe
+/// sürer, takılırsa `STALL_TIMEOUT` sonra kesilir.
+fn download_agent() -> Result<ureq::Agent, String> {
+    let tls = native_tls::TlsConnector::new().map_err(|e| trf!("Could not initialise TLS: {e}", "TLS başlatılamadı: {e}"))?;
+    Ok(ureq::AgentBuilder::new()
+        .tls_connector(Arc::new(tls))
+        .timeout_connect(TIMEOUT)
+        .timeout_read(STALL_TIMEOUT)
+        .timeout_write(STALL_TIMEOUT)
+        .user_agent(concat!("oxitune/", env!("CARGO_PKG_VERSION")))
+        .build())
+}
+
 /// Müzik sunucusuna yapılan isteklerin paylaştığı istemci. Bağlantı açık tutulup
 /// yeniden kullanılır; yoksa Windows'ta `localhost` her istekte önce IPv6'yı
 /// deneyip saniyeler kaybettirebilir. Süre sınırı istek başına verilir.
@@ -30,6 +45,8 @@ pub(crate) fn shared_agent() -> Result<ureq::Agent, String> {
 }
 
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// İndirme sırasında hiç veri gelmeden beklenebilecek en uzun süre.
+const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// GET isteği atar. 404 "bulunamadı" demektir ve `Ok(None)` döner; diğer
 /// hatalar (ağ yok, sunucu hatası) `Err` olur.
@@ -50,7 +67,8 @@ pub fn get_text(url: &str, query: &[(&str, &str)]) -> Result<Option<String>, Str
 
 /// En fazla `max_bytes` büyüklüğünde ikili içerik indirir.
 pub fn get_bytes(url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let response = agent(TIMEOUT)?.get(url).call().map_err(|e| trf!("Download failed: {e}", "İndirme başarısız: {e}"))?;
+    let response =
+        download_agent()?.get(url).call().map_err(|e| trf!("Download failed: {e}", "İndirme başarısız: {e}"))?;
     let mut data = Vec::new();
     response
         .into_reader()
