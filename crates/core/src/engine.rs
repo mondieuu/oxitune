@@ -2,13 +2,15 @@
 use crate::{tr, trf};
 use std::fs::File;
 use std::io::BufReader;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rodio::source::{SamplesConverter, SeekError};
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 
-use crate::plugin::ProcessorChain;
+use crate::plugin::{lock, ProcessorChain};
 
 /// Eklenti zincirine her seferinde verilen kare (frame) sayısı.
 const BLOCK_FRAMES: usize = 512;
@@ -94,14 +96,19 @@ impl<S: Source<Item = f32>> Source for Processed<S> {
     }
 }
 
-pub type TrackSource = Processed<SamplesConverter<Decoder<BufReader<File>>, f32>>;
+type Decoded = SamplesConverter<Decoder<BufReader<File>>, f32>;
+pub type TrackSource = Processed<Decoded>;
 
-/// Dosyayı çözer ve eklenti zincirine bağlar. Ses aygıtı gerektirmez.
-pub fn open_source(path: &Path, chain: ProcessorChain) -> Result<TrackSource, String> {
+fn open_decoder(path: &Path) -> Result<Decoded, String> {
     let file = File::open(path).map_err(|e| trf!("Could not open the file: {e}", "Dosya açılamadı: {e}"))?;
     let decoder =
         Decoder::new(BufReader::new(file)).map_err(|e| trf!("Could not decode the file: {e}", "Dosya çözülemedi: {e}"))?;
-    Ok(Processed::new(decoder.convert_samples::<f32>(), chain))
+    Ok(decoder.convert_samples::<f32>())
+}
+
+/// Dosyayı çözer ve eklenti zincirine bağlar. Ses aygıtı gerektirmez.
+pub fn open_source(path: &Path, chain: ProcessorChain) -> Result<TrackSource, String> {
+    Ok(Processed::new(open_decoder(path)?, chain))
 }
 
 /// Dosyanın çözülmüş sesinin özeti: (örnek sayısı, örneklerin FNV-1a özeti).
@@ -118,7 +125,205 @@ pub fn audio_fingerprint(path: &Path) -> Option<(u64, u64)> {
     Some((count, hash))
 }
 
-/// Varsayılan çıkış aygıtında tek parça çalan ses motoru.
+/// Çalınacak parça: dosya, ses düzeyi düzeltmesi (ReplayGain) ve bilinen süre.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Cue {
+    pub path: PathBuf,
+    /// Uygulanacak kazanç (dB); 0 değişiklik yok demektir.
+    pub gain_db: f32,
+    /// Etiketlerden bilinen süre; 0 ise çözücünün bildirdiği kullanılır.
+    pub duration_secs: f64,
+}
+
+impl Cue {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Cue { path: path.into(), ..Default::default() }
+    }
+}
+
+/// Düzeltme kazancının sınırları (dB): bozuk bir etiket sesi patlatmasın.
+const MIN_GAIN_DB: f32 = -18.0;
+const MAX_GAIN_DB: f32 = 12.0;
+/// Sıradaki parçaya ve geçiş anına bu kadar örnekte bir bakılır.
+const CHECK_EVERY: u32 = 256;
+
+struct Loaded {
+    source: Decoded,
+    gain: f32,
+    /// Parçanın toplam kare sayısı (biliniyorsa); geçişin başlayacağı an buna göre bulunur.
+    frames_total: Option<u64>,
+}
+
+fn load(cue: &Cue) -> Result<Loaded, String> {
+    let source = open_decoder(&cue.path)?;
+    let secs = if cue.duration_secs > 0.0 {
+        Some(cue.duration_secs)
+    } else {
+        source.total_duration().map(|d| d.as_secs_f64())
+    };
+    Ok(Loaded {
+        gain: 10f32.powf(cue.gain_db.clamp(MIN_GAIN_DB, MAX_GAIN_DB) / 20.0),
+        frames_total: secs.map(|s| (s * source.sample_rate() as f64) as u64),
+        source,
+    })
+}
+
+/// Ses iş parçacığı ile motor arasında paylaşılan durum.
+#[derive(Default)]
+struct DeckShared {
+    /// Çalan parça bitince (ya da geçiş başlayınca) devralacak parça.
+    next: Mutex<Option<Loaded>>,
+    /// Sıradaki parçaya kaç kez geçildi.
+    advanced: AtomicU64,
+    /// Çalan parçanın çalınmış kare sayısı.
+    frames: AtomicU64,
+    crossfade_ms: AtomicU32,
+}
+
+/// Bir parçadan sonrakine geçerken eski parçanın sönen kuyruğu.
+struct Fade {
+    from: Decoded,
+    gain: f32,
+    done: u64,
+    len: u64,
+}
+
+/// Parçaları arada boşluk bırakmadan art arda çalan kaynak. Sıradaki parça
+/// önceden verilirse çalan parça biter bitmez (ya da geçiş süresi kadar önce,
+/// ikisi karıştırılarak) ona geçilir; çıkış akışı hiç kesilmez.
+pub struct Deck {
+    current: Loaded,
+    fade: Option<Fade>,
+    shared: Arc<DeckShared>,
+    channels: u16,
+    sample_rate: u32,
+    /// Çalan parçadan okunan örnek sayısı.
+    played: u64,
+    check: u32,
+}
+
+impl Deck {
+    fn new(current: Loaded, shared: Arc<DeckShared>) -> Self {
+        let channels = current.source.channels().max(1);
+        let sample_rate = current.source.sample_rate();
+        Deck { current, fade: None, shared, channels, sample_rate, played: 0, check: 0 }
+    }
+
+    fn take_next(&self) -> Option<Loaded> {
+        lock(&self.shared.next).take()
+    }
+
+    fn switch_to(&mut self, next: Loaded) -> Loaded {
+        self.played = 0;
+        self.shared.frames.store(0, Ordering::Relaxed);
+        self.shared.advanced.fetch_add(1, Ordering::Relaxed);
+        std::mem::replace(&mut self.current, next)
+    }
+
+    /// Geçiş süresi geldiyse ve sıradaki parça hazırsa karıştırmaya başlar.
+    fn maybe_start_fade(&mut self) {
+        let ms = self.shared.crossfade_ms.load(Ordering::Relaxed) as u64;
+        let Some(total) = self.current.frames_total.filter(|_| ms > 0 && self.fade.is_none()) else { return };
+        let frame = self.played / self.channels as u64;
+        let fade_frames = (ms * self.sample_rate as u64 / 1000).min(total / 2);
+        if fade_frames == 0 || frame + fade_frames < total {
+            return;
+        }
+        let Some(next) = self.take_next() else { return };
+        let old = self.switch_to(next);
+        let remaining = total.saturating_sub(frame).clamp(1, fade_frames);
+        self.fade = Some(Fade { from: old.source, gain: old.gain, done: 0, len: remaining * self.channels as u64 });
+    }
+}
+
+impl Iterator for Deck {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.check == 0 {
+            self.check = CHECK_EVERY;
+            self.shared.frames.store(self.played / self.channels as u64, Ordering::Relaxed);
+            self.maybe_start_fade();
+        }
+        self.check -= 1;
+
+        let mut sample = loop {
+            match self.current.source.next() {
+                Some(sample) => break sample * self.current.gain,
+                None => {
+                    // Parça bitti: sıradaki hazırsa boşluk bırakmadan sürdür.
+                    let next = self.take_next()?;
+                    self.switch_to(next);
+                }
+            }
+        };
+        self.played += 1;
+
+        if let Some(fade) = self.fade.as_mut() {
+            match fade.from.next().filter(|_| fade.done < fade.len) {
+                Some(old) => {
+                    // Eşit güçlü geçiş: toplam ses düzeyi ortada düşmez.
+                    let angle = fade.done as f32 / fade.len as f32 * std::f32::consts::FRAC_PI_2;
+                    sample = sample * angle.sin() + old * fade.gain * angle.cos();
+                    fade.done += 1;
+                }
+                None => self.fade = None,
+            }
+        }
+        Some(sample.clamp(-1.0, 1.0))
+    }
+}
+
+impl Source for Deck {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        // Geçiş sırasında sarılırsa eski parçanın kuyruğu bırakılır.
+        self.fade = None;
+        self.current.source.try_seek(pos)?;
+        let frame = (pos.as_secs_f64() * self.sample_rate as f64) as u64;
+        self.played = frame * self.channels as u64;
+        self.shared.frames.store(frame, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+/// Bilgisayardaki ses çıkış aygıtlarının adları.
+pub fn output_devices() -> Vec<String> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let mut names: Vec<String> = rodio::cpal::default_host()
+        .output_devices()
+        .map(|devices| devices.filter_map(|d| d.name().ok()).collect())
+        .unwrap_or_default();
+    names.dedup();
+    names
+}
+
+/// Adı verilen aygıtı açar; bulunamazsa (çıkarılmışsa) varsayılan aygıta döner.
+fn open_stream(device: Option<&str>) -> Result<(OutputStream, OutputStreamHandle), String> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let named = device.and_then(|name| {
+        let mut devices = rodio::cpal::default_host().output_devices().ok()?;
+        let device = devices.find(|d| d.name().is_ok_and(|n| n == name))?;
+        OutputStream::try_from_device(&device).ok()
+    });
+    match named {
+        Some(stream) => Ok(stream),
+        None => OutputStream::try_default().map_err(|e| trf!("Could not open the audio device: {e}", "Ses aygıtı açılamadı: {e}")),
+    }
+}
+
+/// Seçilen çıkış aygıtında çalan ses motoru.
 pub struct AudioEngine {
     // Akış düşerse ses kesilir; motorla birlikte yaşamalı.
     _stream: OutputStream,
@@ -127,12 +332,22 @@ pub struct AudioEngine {
     chain: ProcessorChain,
     volume: f32,
     loaded: bool,
+    deck: Arc<DeckShared>,
+    /// Çalan akışın biçimi (kanal, örnekleme hızı); sıradaki parça buna uymalı.
+    format: (u16, u32),
+    /// `deck.advanced` değerinin arayüze bildirilen son hâli.
+    seen: u64,
+    crossfade_ms: u32,
 }
 
 impl AudioEngine {
     pub fn new(chain: ProcessorChain) -> Result<Self, String> {
-        let (stream, handle) =
-            OutputStream::try_default().map_err(|e| trf!("Could not open the audio device: {e}", "Ses aygıtı açılamadı: {e}"))?;
+        Self::with_device(chain, None)
+    }
+
+    /// `device`: `output_devices` içinden bir ad; `None` varsayılan aygıt.
+    pub fn with_device(chain: ProcessorChain, device: Option<&str>) -> Result<Self, String> {
+        let (stream, handle) = open_stream(device)?;
         let sink = Sink::try_new(&handle).map_err(|e| trf!("Could not create the audio output: {e}", "Ses çıkışı oluşturulamadı: {e}"))?;
         Ok(AudioEngine {
             _stream: stream,
@@ -141,6 +356,10 @@ impl AudioEngine {
             chain,
             volume: 1.0,
             loaded: false,
+            deck: Arc::default(),
+            format: (0, 0),
+            seen: 0,
+            crossfade_ms: 0,
         })
     }
 
@@ -149,17 +368,47 @@ impl AudioEngine {
     }
 
     /// Çalan parçayı durdurur ve verilen dosyayı baştan çalmaya başlar.
-    pub fn play(&mut self, path: &Path) -> Result<(), String> {
-        let source = open_source(path, self.chain.clone())?;
+    pub fn play(&mut self, cue: &Cue) -> Result<(), String> {
+        let current = load(cue)?;
         self.sink.stop();
         self.loaded = false;
         let sink =
             Sink::try_new(&self.handle).map_err(|e| trf!("Could not create the audio output: {e}", "Ses çıkışı oluşturulamadı: {e}"))?;
         sink.set_volume(gain_for(self.volume));
-        sink.append(source);
+        let shared = Arc::new(DeckShared { crossfade_ms: AtomicU32::new(self.crossfade_ms), ..Default::default() });
+        let deck = Deck::new(current, shared.clone());
+        self.format = (deck.channels, deck.sample_rate);
+        sink.append(Processed::new(deck, self.chain.clone()));
         self.sink = sink;
+        self.deck = shared;
+        self.seen = 0;
         self.loaded = true;
         Ok(())
+    }
+
+    /// Çalan parçadan sonra boşluksuz çalınacak parçayı verir (`None`: yok).
+    /// Parça kabul edildiyse `true`; biçimi (kanal sayısı, örnekleme hızı)
+    /// çalan akışa uymuyorsa `false` döner ve o parça olağan yoldan başlatılır.
+    pub fn set_next(&mut self, cue: Option<&Cue>) -> Result<bool, String> {
+        let next = match cue.filter(|_| self.loaded) {
+            Some(cue) => Some(load(cue)?).filter(|l| (l.source.channels().max(1), l.source.sample_rate()) == self.format),
+            None => None,
+        };
+        let accepted = next.is_some();
+        *lock(&self.deck.next) = next;
+        Ok(accepted)
+    }
+
+    /// Son sorulduğundan beri sıradaki parçaya kendiliğinden geçildi mi?
+    pub fn take_advanced(&mut self) -> bool {
+        let count = self.deck.advanced.load(Ordering::Relaxed);
+        std::mem::replace(&mut self.seen, count) != count
+    }
+
+    /// Parçalar arası karıştırma süresi (saniye); 0 yalnızca boşluksuz geçiş.
+    pub fn set_crossfade(&mut self, secs: f32) {
+        self.crossfade_ms = (secs.clamp(0.0, 12.0) * 1000.0) as u32;
+        self.deck.crossfade_ms.store(self.crossfade_ms, Ordering::Relaxed);
     }
 
     pub fn pause(&self) {
@@ -177,6 +426,7 @@ impl AudioEngine {
     pub fn stop(&mut self) {
         self.sink.stop();
         self.loaded = false;
+        *lock(&self.deck.next) = None;
         self.chain.reset();
     }
 
@@ -186,8 +436,8 @@ impl AudioEngine {
     }
 
     pub fn position(&self) -> f64 {
-        if self.loaded {
-            self.sink.get_pos().as_secs_f64()
+        if self.loaded && self.format.1 > 0 {
+            self.deck.frames.load(Ordering::Relaxed) as f64 / self.format.1 as f64
         } else {
             0.0
         }
@@ -473,6 +723,88 @@ mod tests {
             Err(_) => assert!(unchanged, "başarısız yazma özgün dosyayı değiştirmemeli"),
         }
         assert_eq!(files, 1, "geçici dosya kalmamalı");
+    }
+
+    fn deck(path: &Path, secs: f64, crossfade_ms: u32) -> (Deck, Arc<DeckShared>) {
+        let shared = Arc::new(DeckShared { crossfade_ms: AtomicU32::new(crossfade_ms), ..Default::default() });
+        let cue = Cue { path: path.into(), duration_secs: secs, ..Default::default() };
+        (Deck::new(load(&cue).unwrap(), shared.clone()), shared)
+    }
+
+    #[test]
+    fn the_next_track_follows_without_a_gap() {
+        let dir = std::env::temp_dir().join(format!("oxitune-gapless-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+        write_sine_wav(&a, 440.0, 1.0, 22050, 2);
+        write_sine_wav(&b, 880.0, 0.5, 22050, 2);
+
+        let (mut deck, shared) = deck(&a, 1.0, 0);
+        *lock(&shared.next) = Some(load(&Cue { path: b.clone(), gain_db: -6.0, ..Default::default() }).unwrap());
+        let first: Vec<f32> = deck.by_ref().take(44_100).collect();
+        assert_eq!(shared.advanced.load(Ordering::Relaxed), 0);
+        let rest: Vec<f32> = deck.by_ref().collect();
+        std::fs::remove_dir_all(&dir).ok();
+
+        // İkinci parça aynı akışta, tek örnek atlamadan sürer.
+        assert_eq!((first.len(), rest.len()), (44_100, 22_050));
+        assert_eq!(shared.advanced.load(Ordering::Relaxed), 1);
+        let peak = |samples: &[f32]| samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!((peak(&first) - 0.5).abs() < 0.01);
+        // -6 dB kazanç genliği yarıya indirir.
+        assert!((peak(&rest) - 0.25).abs() < 0.01, "{}", peak(&rest));
+        // Konum yeni parçayla birlikte baştan sayılır.
+        assert!(shared.frames.load(Ordering::Relaxed) <= 11_025);
+    }
+
+    #[test]
+    fn crossfade_overlaps_the_two_tracks() {
+        let dir = std::env::temp_dir().join(format!("oxitune-xfade-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+        write_sine_wav(&a, 440.0, 2.0, 8000, 1);
+        write_sine_wav(&b, 660.0, 2.0, 8000, 1);
+
+        let (mut deck, shared) = deck(&a, 2.0, 500);
+        *lock(&shared.next) = Some(load(&Cue::new(&b)).unwrap());
+        let head: Vec<f32> = deck.by_ref().take(8000).collect();
+        let early = shared.advanced.load(Ordering::Relaxed);
+        let rest: Vec<f32> = deck.by_ref().collect();
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert_eq!((head.len(), early), (8000, 0), "geçiş son yarım saniyeden önce başlamamalı");
+        assert_eq!(shared.advanced.load(Ordering::Relaxed), 1);
+        // Yarım saniye üst üste bindiği için toplam, iki parçanın toplamından o kadar kısadır.
+        let total = head.len() + rest.len();
+        assert!((27_700..=28_300).contains(&total), "toplam {total}");
+        assert!(rest.iter().all(|s| s.abs() <= 1.0));
+
+        // Sıradaki parça yoksa çalan parça sonuna kadar çalar.
+        let (alone, _) = deck_from_bytes(8000);
+        assert_eq!(alone, 16_000);
+    }
+
+    fn deck_from_bytes(rate: u32) -> (usize, ()) {
+        let path = std::env::temp_dir().join(format!("oxitune-alone-{}.wav", std::process::id()));
+        write_sine_wav(&path, 440.0, 2.0, rate, 1);
+        let (deck, _) = deck(&path, 2.0, 500);
+        let count = deck.count();
+        std::fs::remove_file(&path).ok();
+        (count, ())
+    }
+
+    #[test]
+    fn seeking_moves_the_reported_position() {
+        let path = std::env::temp_dir().join(format!("oxitune-deckseek-{}.wav", std::process::id()));
+        write_sine_wav(&path, 440.0, 3.0, 8000, 2);
+        let (mut deck, shared) = deck(&path, 3.0, 0);
+        let result = deck.try_seek(Duration::from_secs(1));
+        let rest = deck.count();
+        std::fs::remove_file(&path).ok();
+        result.unwrap();
+        assert!((30_000..=34_000).contains(&rest), "kalan {rest}");
+        let frames = shared.frames.load(Ordering::Relaxed);
+        assert!((23_000..=24_100).contains(&frames), "konum {frames}");
     }
 
     #[test]

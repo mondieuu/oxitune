@@ -133,6 +133,65 @@ impl App {
             ui.end_row();
         });
 
+        heading(ui, tr("Playback", "Çalma"));
+        let devices = self.output_devices();
+        egui::Grid::new("settings-playback").num_columns(2).spacing([20.0, 10.0]).show(ui, |ui| {
+            ui.label(tr("Crossfade between songs", "Şarkılar arası geçiş"));
+            egui::ComboBox::from_id_salt("settings-crossfade").selected_text(self.crossfade_text()).show_ui(ui, |ui| {
+                for secs in super::CROSSFADE_CHOICES {
+                    let label = if secs > 0.0 { trf!("{secs} s", "{secs} sn") } else { tr("Off (gapless)", "Kapalı (boşluksuz)").to_string() };
+                    if ui.selectable_label(self.crossfade_secs == secs, label).clicked() {
+                        self.set_crossfade(secs);
+                    }
+                }
+            });
+            ui.end_row();
+
+            ui.label(tr("Output device", "Çıkış aygıtı"));
+            let default = tr("Windows default", "Windows varsayılanı");
+            let current = self.output_device.clone().unwrap_or_else(|| default.to_string());
+            egui::ComboBox::from_id_salt("settings-device").selected_text(current).width(260.0).show_ui(ui, |ui| {
+                if ui.selectable_label(self.output_device.is_none(), default).clicked() {
+                    self.set_output_device(None);
+                }
+                for name in &devices {
+                    if ui.selectable_label(self.output_device.as_ref() == Some(name), name).clicked() {
+                        self.set_output_device(Some(name.clone()));
+                    }
+                }
+            });
+            ui.end_row();
+
+            ui.label(tr("Sleep timer", "Uyku zamanlayıcısı"));
+            egui::ComboBox::from_id_salt("settings-sleep").selected_text(self.sleep_text()).show_ui(ui, |ui| {
+                if ui.selectable_label(self.sleep.is_none(), tr("Off", "Kapalı")).clicked() {
+                    self.set_sleep(None);
+                }
+                for minutes in super::SLEEP_CHOICES_MIN {
+                    if ui.selectable_label(false, trf!("{minutes} minutes", "{minutes} dakika")).clicked() {
+                        let at = std::time::Instant::now() + std::time::Duration::from_secs(minutes * 60);
+                        self.set_sleep(Some(super::Sleep::At(at)));
+                    }
+                }
+                let end = self.sleep == Some(super::Sleep::EndOfTrack);
+                if ui.selectable_label(end, tr("End of this song", "Bu şarkının sonunda")).clicked() {
+                    self.set_sleep(Some(super::Sleep::EndOfTrack));
+                }
+            });
+            ui.end_row();
+        });
+        let mut normalize = self.normalize;
+        if ui
+            .checkbox(&mut normalize, tr("Even out the volume (ReplayGain)", "Ses düzeyini dengele (ReplayGain)"))
+            .on_hover_text(tr(
+                "Uses the ReplayGain tag in the file; files without one play unchanged.",
+                "Dosyadaki ReplayGain etiketini kullanır; etiketi olmayan dosyalar olduğu gibi çalar.",
+            ))
+            .changed()
+        {
+            self.set_normalize(normalize);
+        }
+
         heading(ui, tr("Music server (Jellyfin)", "Müzik sunucusu (Jellyfin)"));
         self.ui_server_settings(ui);
 

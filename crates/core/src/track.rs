@@ -171,6 +171,17 @@ pub fn read_embedded_lyrics(path: &Path) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+/// Dosyanın ReplayGain etiketindeki parça kazancı (dB), ör. "-6.50 dB".
+pub fn read_replay_gain(path: &Path) -> Option<f32> {
+    let tagged = Probe::open(path).ok()?.read().ok()?;
+    tagged.tags().iter().find_map(|tag| tag.get_string(ItemKey::ReplayGainTrackGain)).and_then(parse_gain)
+}
+
+fn parse_gain(text: &str) -> Option<f32> {
+    let number = text.trim().trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == ' ');
+    number.replace(',', ".").parse().ok().filter(|db: &f32| db.is_finite())
+}
+
 /// Dosyaya gömülü kapak resminin ham baytları (ön kapak tercih edilir).
 pub fn read_embedded_cover(path: &Path) -> Option<Vec<u8>> {
     use lofty::picture::PictureType;
@@ -351,6 +362,14 @@ pub fn fmt_time(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_gain_values_are_parsed() {
+        assert_eq!(parse_gain("-6.50 dB"), Some(-6.5));
+        assert_eq!(parse_gain("+2,1dB"), Some(2.1));
+        assert_eq!(parse_gain("0"), Some(0.0));
+        assert_eq!(parse_gain("yok"), None);
+    }
 
     #[test]
     fn formats_time() {

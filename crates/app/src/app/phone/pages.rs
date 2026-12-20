@@ -181,6 +181,40 @@ impl App {
                 }
             }
 
+            let crossfade = self.crossfade_text();
+            let sleep = self.sleep_text();
+            let devices = self.output_devices();
+            let device = self.output_device.clone().unwrap_or_else(|| tr("Windows default", "Windows varsayılanı").to_string());
+            let cycle = |title, value| Item { title, value, tappable: true, ..Default::default() };
+            let playback = [
+                cycle(tr("Crossfade between songs", "Şarkılar arası geçiş"), &crossfade),
+                Item::check(tr("Even out the volume (ReplayGain)", "Ses düzeyini dengele (ReplayGain)"), self.normalize),
+                cycle(tr("Sleep timer", "Uyku zamanlayıcısı"), &sleep),
+                cycle(tr("Output device", "Çıkış aygıtı"), &device),
+            ];
+            match s.group(tr("Playback", "Çalma"), &playback) {
+                Some(0) => {
+                    let at = crate::app::CROSSFADE_CHOICES.iter().position(|c| *c == self.crossfade_secs).unwrap_or(0);
+                    self.set_crossfade(crate::app::CROSSFADE_CHOICES[(at + 1) % crate::app::CROSSFADE_CHOICES.len()]);
+                }
+                Some(1) => self.set_normalize(!self.normalize),
+                Some(2) => self.cycle_sleep(),
+                Some(_) => {
+                    // Varsayılan → her aygıt → yeniden varsayılan.
+                    let at = self.output_device.as_ref().and_then(|name| devices.iter().position(|d| d == name));
+                    let next = match at {
+                        Some(i) => devices.get(i + 1).cloned(),
+                        None => devices.first().cloned(),
+                    };
+                    self.set_output_device(next);
+                }
+                None => {}
+            }
+            s.note(tr(
+                "Songs always follow each other without a gap. Volume is evened out only for files that carry a ReplayGain tag. ← and → skip 5 seconds.",
+                "Şarkılar her zaman boşluksuz art arda çalar. Ses düzeyi yalnızca ReplayGain etiketi olan dosyalarda dengelenir. ← ve → tuşları 5 saniye sarar.",
+            ));
+
             let sound = [
                 Item { title: tr("Equalizer", "Ekolayzır"), value: if lock(&self.eq).settings().enabled { tr("On", "Açık") } else { tr("Off", "Kapalı") }, tappable: true, ..Default::default() },
                 Item::check(tr("Find missing covers and lyrics online", "Eksik kapak ve sözleri internetten bul"), self.auto_online),

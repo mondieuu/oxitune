@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use oxitune_core::{Lang, Library, PlaybackOrder, Playlist, PlaylistKind};
+use oxitune_core::{Lang, Library, PlaybackOrder, Playlist, PlaylistKind, Queue, Track};
 use oxitune_plugins::jellyfin::Connection;
 use oxitune_plugins::EqSettings;
 
@@ -19,6 +19,18 @@ pub enum VisMode {
     #[default]
     Spectrum,
     Waveform,
+}
+
+/// Kapanırken çalan parça; açılışta kaldığı yerden sürdürmek için.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Resume {
+    /// Çalma sırasından çalınıyorsa sıranın kendisi; yoksa `playlist` geçerlidir.
+    pub queue: Option<Queue>,
+    pub playlist: usize,
+    pub index: usize,
+    pub track: Track,
+    pub position: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +74,13 @@ pub struct SavedState {
     pub server: Option<Connection>,
     /// Sunucunun bu kurulumu tanıması için rastgele kimlik.
     pub device_id: String,
+    /// Parçalar arası karıştırma süresi (sn); 0 yalnızca boşluksuz geçiş.
+    pub crossfade_secs: f32,
+    /// Ses düzeyini ReplayGain etiketlerine göre dengele.
+    pub normalize: bool,
+    /// Seçilen ses çıkış aygıtı; yoksa Windows'un varsayılanı.
+    pub output_device: Option<String>,
+    pub resume: Option<Resume>,
 }
 
 impl Default for SavedState {
@@ -92,6 +111,10 @@ impl Default for SavedState {
             global_media_keys: false,
             server: None,
             device_id: String::new(),
+            crossfade_secs: 0.0,
+            normalize: true,
+            output_device: None,
+            resume: None,
         }
     }
 }

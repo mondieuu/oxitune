@@ -7,7 +7,7 @@ use eframe::egui::{self, Align, Color32, Layout, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
 use oxitune_core::plugin::lock;
 use oxitune_core::{
-    fmt_time, scan_paths, set_lang, tr, trf, AudioEngine, Lang, Library, PlaybackOrder, Playlist,
+    fmt_time, scan_paths, set_lang, tr, trf, AudioEngine, Cue, Lang, Library, PlaybackOrder, Playlist,
     PlaylistKind, PluginInfo, ProcessorChain, Queue, Track, SUPPORTED_EXTENSIONS,
 };
 use oxitune_plugins::{
@@ -16,7 +16,7 @@ use oxitune_plugins::{
 
 use crate::covers::CoverCache;
 use crate::enrich::{self, EnrichResult, Enricher};
-use crate::state::{data_dir, SavedState, VisMode};
+use crate::state::{data_dir, Resume, SavedState, VisMode};
 use crate::taskbar::{MediaInfo, MediaState, Taskbar, ThumbCmd};
 use crate::theme::{self, ThemeKind};
 use oxitune_plugins::biography::Biography;
@@ -44,6 +44,29 @@ enum PlayState {
     Playing,
     Paused,
 }
+
+/// Çalan parçadan sonra kendiliğinden çalınacak parça.
+struct Upcoming {
+    playlist: usize,
+    index: usize,
+    path: PathBuf,
+    /// Ses motoruna verildi mi (boşluksuz geçilecek mi)?
+    queued: bool,
+}
+
+/// Uyku zamanlayıcısı: çalmayı kendiliğinden duraklatır.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Sleep {
+    At(std::time::Instant),
+    EndOfTrack,
+}
+
+/// Zamanlayıcı dolmadan önce sesin kısılmaya başladığı süre.
+const SLEEP_FADE_SECS: f32 = 10.0;
+/// Ok tuşlarıyla sarma adımı (saniye).
+const SEEK_STEP_SECS: f64 = 5.0;
+pub(crate) const CROSSFADE_CHOICES: [f32; 6] = [0.0, 2.0, 4.0, 6.0, 8.0, 12.0];
+pub(crate) const SLEEP_CHOICES_MIN: [u64; 5] = [15, 30, 45, 60, 90];
 
 enum ScanTarget {
     Playlist { index: usize, play_first: bool },
@@ -180,6 +203,17 @@ pub struct App {
     rng: u64,
     /// Son aralıklı kayıttan beri bir şey olmuş olabilir mi (girdi, arka plan iletisi)?
     touched: bool,
+    upcoming: Option<Upcoming>,
+    /// Önceki oturumdan kalan parça ve konumu; çalmaya basılınca oradan sürer.
+    resume: Option<(PathBuf, f64)>,
+    pub(crate) sleep: Option<Sleep>,
+    /// Parçalar arası karıştırma süresi (sn); 0 yalnızca boşluksuz geçiş.
+    pub(crate) crossfade_secs: f32,
+    /// Ses düzeyi, dosyalardaki ReplayGain etiketine göre dengelensin mi?
+    pub(crate) normalize: bool,
+    /// Seçilen çıkış aygıtı; `None` Windows'un varsayılanı.
+    pub(crate) output_device: Option<String>,
+    devices: (Option<std::time::Instant>, Vec<String>),
     last_autosave: std::time::Instant,
     /// En son yazılan durumun özeti; değişmediyse diske yazılmaz.
     saved_digest: Arc<Mutex<Option<u64>>>,
@@ -203,9 +237,10 @@ impl App {
         let chain_handle = chain.clone();
 
         let mut status = String::from(tr("Ready", "Hazır"));
-        let engine = match AudioEngine::new(chain) {
+        let engine = match AudioEngine::with_device(chain, saved.output_device.as_deref()) {
             Ok(mut engine) => {
                 engine.set_volume(saved.volume);
+                engine.set_crossfade(saved.crossfade_secs);
                 Some(engine)
             }
             Err(e) => {
@@ -291,6 +326,13 @@ impl App {
             status,
             rng: seed | 1,
             touched: false,
+            upcoming: None,
+            resume: None,
+            sleep: None,
+            crossfade_secs: saved.crossfade_secs,
+            normalize: saved.normalize,
+            output_device: saved.output_device,
+            devices: (None, Vec::new()),
             last_autosave: std::time::Instant::now(),
             saved_digest: Default::default(),
         };
@@ -310,6 +352,8 @@ impl App {
         if !args.is_empty() {
             let target = app.play_target(true);
             app.scan(args, target);
+        } else if let Some(resume) = saved.resume {
+            app.restore(resume);
         }
         // Önceki oturumda bulunup henüz dosyaya yazılmamış bilgiler.
         app.queue_tag_writes();
@@ -367,7 +411,35 @@ impl App {
             write_tags: self.write_tags,
             server: self.server.connection.clone(),
             device_id: self.server.device_id.clone(),
+            crossfade_secs: self.crossfade_secs,
+            normalize: self.normalize,
+            output_device: self.output_device.clone(),
+            resume: self.now_playing.as_ref().zip(self.playing).map(|(track, (playlist, index))| Resume {
+                queue: (playlist == QUEUE).then(|| self.queue.clone()),
+                playlist: if playlist == QUEUE { 0 } else { playlist },
+                index,
+                track: track.clone(),
+                position: self.position(),
+            }),
         }
+    }
+
+    /// Önceki oturumda çalan parçayı (çalmadan) geri getirir.
+    fn restore(&mut self, resume: Resume) {
+        let playlist = match resume.queue {
+            Some(queue) if resume.index < queue.tracks.len() => {
+                self.queue = queue;
+                QUEUE
+            }
+            Some(_) => return,
+            None if resume.playlist < self.playlists.len() => resume.playlist,
+            None => return,
+        };
+        self.playing = Some((playlist, resume.index));
+        self.lyrics = enrich::load_lyrics(&self.data_dir, &resume.track.path);
+        self.load_cover(&resume.track.path);
+        self.resume = Some((resume.track.path.clone(), resume.position.max(0.0)));
+        self.now_playing = Some(resume.track);
     }
 
     fn next_random(&mut self) -> u64 {
@@ -580,6 +652,8 @@ impl App {
             if track.online_checked
                 && !track.tags_synced
                 && playing.as_ref() != Some(&track.path)
+                // Sıradaki parçanın dosyası da ses motorunda açıktır.
+                && self.upcoming.as_ref().map_or(true, |u| !u.queued || u.path != track.path)
                 && !self.tag_failed.contains(&track.path)
                 && self.tag_inflight.insert(track.path.clone())
             {
@@ -658,12 +732,38 @@ impl App {
         if self.wait_for_download(playlist, index, &track) {
             return;
         }
+        let cue = self.cue_for(&track);
         let Some(engine) = self.engine.as_mut() else {
             self.notify(tr("No audio device; cannot play", "Ses aygıtı yok; çalınamıyor"));
             return;
         };
-        match engine.play(&track.path) {
+        match engine.play(&cue) {
             Ok(()) => {
+                // Önceki oturumdan kalan parçaysa kaldığı yerden sürer.
+                if let Some((_, position)) = self.resume.take().filter(|(path, _)| *path == track.path) {
+                    let _ = engine.seek(position);
+                }
+                self.track_started(playlist, index, track);
+            }
+            Err(e) => {
+                // Bozuk dosyada takılıp kalma: konumu ilerlet ki İleri bir sonrakine geçsin.
+                self.playing = Some((playlist, index));
+                self.notify(format!("{}: {e}", track.title));
+                self.stop_keep_position();
+            }
+        }
+    }
+
+    fn cue_for(&self, track: &Track) -> Cue {
+        let gain_db = if self.normalize { oxitune_core::read_replay_gain(&track.path).unwrap_or(0.0) } else { 0.0 };
+        Cue { path: track.path.clone(), gain_db, duration_secs: track.duration_secs }
+    }
+
+    /// Bir parça çalmaya başladığında (elle ya da boşluksuz geçişle) arayüzü günceller.
+    fn track_started(&mut self, playlist: usize, index: usize, track: Track) {
+        {
+            {
+                self.upcoming = None;
                 self.state = PlayState::Playing;
                 self.playing = Some((playlist, index));
                 if playlist == self.active {
@@ -693,12 +793,205 @@ impl App {
                 self.queue_tag_writes();
                 self.prefetch_next();
             }
-            Err(e) => {
-                // Bozuk dosyada takılıp kalma: konumu ilerlet ki İleri bir sonrakine geçsin.
-                self.playing = Some((playlist, index));
-                self.notify(format!("{}: {e}", track.title));
-                self.stop_keep_position();
+        }
+    }
+
+    /// Çalan parçadan sonra kendiliğinden gelecek parça: (liste, satır, dosya).
+    fn peek_next(&mut self, playlist: usize, index: usize) -> Option<(usize, usize, PathBuf)> {
+        if self.sleep == Some(Sleep::EndOfTrack) {
+            return None;
+        }
+        let next = if playlist == QUEUE {
+            self.queue.next(index, true)?
+        } else {
+            let tracks = &self.playlists.get(playlist)?.tracks;
+            let len = tracks.len();
+            // Karışık çalmada bir kez seçilen parça, liste değişmedikçe korunur.
+            let kept = self
+                .upcoming
+                .as_ref()
+                .filter(|u| self.order == PlaybackOrder::Shuffle && u.playlist == playlist)
+                .filter(|u| tracks.get(u.index).is_some_and(|t| t.path == u.path))
+                .map(|u| u.index);
+            match kept {
+                Some(index) => index,
+                None => {
+                    let random = self.next_random();
+                    self.order.next(Some(index), len, true, random)?
+                }
             }
+        };
+        let path = self.tracks_of(playlist).get(next)?.path.clone();
+        Some((playlist, next, path))
+    }
+
+    /// Her karede: boşluksuz geçiş olduysa arayüzü yeni parçaya taşır ve
+    /// sıradaki parçayı ses motoruna önceden verir.
+    fn gapless_tick(&mut self) {
+        if self.state == PlayState::Stopped {
+            return;
+        }
+        if self.engine.as_mut().is_some_and(|e| e.take_advanced()) {
+            if let Some(up) = self.upcoming.take() {
+                let tracks = self.tracks_of(up.playlist);
+                let index = match tracks.get(up.index).filter(|t| t.path == up.path) {
+                    Some(_) => Some(up.index),
+                    None => tracks.iter().position(|t| t.path == up.path),
+                };
+                match index.and_then(|i| Some((i, self.tracks_of(up.playlist).get(i)?.clone()))) {
+                    Some((index, track)) => self.track_started(up.playlist, index, track),
+                    None => self.stop_keep_position(),
+                }
+            }
+        }
+        let Some((playlist, index)) = self.playing.filter(|_| self.state != PlayState::Stopped) else { return };
+        let expected = self.peek_next(playlist, index);
+        let unchanged = match (&self.upcoming, &expected) {
+            (Some(up), Some((pl, i, path))) => up.playlist == *pl && up.index == *i && up.path == *path,
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        let cue = expected.as_ref().filter(|(_, _, path)| path.is_file()).and_then(|(pl, i, _)| {
+            self.tracks_of(*pl).get(*i).map(|track| self.cue_for(track))
+        });
+        let queued = self.engine.as_mut().is_some_and(|e| e.set_next(cue.as_ref()).unwrap_or(false));
+        self.upcoming = expected.map(|(playlist, index, path)| Upcoming { playlist, index, path, queued });
+    }
+
+    /// Uyku zamanlayıcısı: süre dolarken sesi kısar, dolunca duraklatır.
+    fn sleep_tick(&mut self) {
+        let Some(Sleep::At(at)) = self.sleep else { return };
+        let left = at.saturating_duration_since(std::time::Instant::now()).as_secs_f32();
+        if left > 0.0 {
+            if left < SLEEP_FADE_SECS && self.state == PlayState::Playing {
+                if let Some(engine) = self.engine.as_mut() {
+                    engine.set_volume(self.volume * left / SLEEP_FADE_SECS);
+                }
+            }
+            self.ctx.request_repaint_after(Duration::from_secs_f32(if left < SLEEP_FADE_SECS { 0.1 } else { left - SLEEP_FADE_SECS }));
+            return;
+        }
+        self.sleep = None;
+        if self.state == PlayState::Playing {
+            self.toggle_play();
+        }
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_volume(self.volume);
+        }
+        self.notify(tr("Sleep timer: playback paused", "Uyku zamanlayıcısı: çalma duraklatıldı"));
+    }
+
+    /// Zamanlayıcıyı kurar (`None`: kapat). Yarım kalmış kısma geri alınır.
+    pub(crate) fn set_sleep(&mut self, sleep: Option<Sleep>) {
+        self.sleep = sleep;
+        self.upcoming = None;
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_volume(self.volume);
+            if sleep == Some(Sleep::EndOfTrack) {
+                let _ = engine.set_next(None);
+            }
+        }
+    }
+
+    pub(crate) fn sleep_text(&self) -> String {
+        match self.sleep {
+            None => tr("Off", "Kapalı").to_string(),
+            Some(Sleep::EndOfTrack) => tr("End of this song", "Bu şarkının sonunda").to_string(),
+            Some(Sleep::At(at)) => {
+                let minutes = at.saturating_duration_since(std::time::Instant::now()).as_secs().div_ceil(60);
+                trf!("{minutes} min left", "{minutes} dk kaldı")
+            }
+        }
+    }
+
+    /// Dokundukça sıradaki seçeneğe geçer: kapalı → 15 dk → … → şarkının sonu → kapalı.
+    pub(crate) fn cycle_sleep(&mut self) {
+        let minutes_left = match self.sleep {
+            Some(Sleep::At(at)) => at.saturating_duration_since(std::time::Instant::now()).as_secs().div_ceil(60),
+            _ => 0,
+        };
+        let next = match self.sleep {
+            Some(Sleep::EndOfTrack) => None,
+            _ => match SLEEP_CHOICES_MIN.iter().find(|m| **m > minutes_left) {
+                Some(minutes) => Some(Sleep::At(std::time::Instant::now() + Duration::from_secs(minutes * 60))),
+                None => Some(Sleep::EndOfTrack),
+            },
+        };
+        self.set_sleep(next);
+    }
+
+    pub(crate) fn set_crossfade(&mut self, secs: f32) {
+        self.crossfade_secs = secs;
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_crossfade(secs);
+        }
+    }
+
+    pub(crate) fn crossfade_text(&self) -> String {
+        if self.crossfade_secs <= 0.0 {
+            tr("Off (gapless)", "Kapalı (boşluksuz)").to_string()
+        } else {
+            trf!("{} s", "{} sn", self.crossfade_secs)
+        }
+    }
+
+    pub(crate) fn set_normalize(&mut self, on: bool) {
+        self.normalize = on;
+        // Sıradaki parça yeni ayarla yeniden hazırlansın; çalan parça bir sonraki çalışta uyar.
+        self.upcoming = None;
+    }
+
+    /// Ses çıkış aygıtlarının adları (birkaç saniyede bir yenilenir).
+    pub(crate) fn output_devices(&mut self) -> Vec<String> {
+        if self.devices.0.map_or(true, |at| at.elapsed() > Duration::from_secs(3)) {
+            self.devices = (Some(std::time::Instant::now()), oxitune_core::output_devices());
+        }
+        self.devices.1.clone()
+    }
+
+    /// Çıkış aygıtını değiştirir; çalan parça yeni aygıtta kaldığı yerden sürer.
+    pub(crate) fn set_output_device(&mut self, device: Option<String>) {
+        let (position, state) = (self.position(), self.state);
+        self.engine = None; // Eski akış kapansın ki iki aygıtta birden çalmasın.
+        self.upcoming = None;
+        match AudioEngine::with_device(self.chain.clone(), device.as_deref()) {
+            Ok(mut engine) => {
+                engine.set_volume(self.volume);
+                engine.set_crossfade(self.crossfade_secs);
+                if let Some(track) = self.now_playing.clone().filter(|_| state != PlayState::Stopped) {
+                    match engine.play(&self.cue_for(&track)) {
+                        Ok(()) => {
+                            let _ = engine.seek(position);
+                            if state == PlayState::Paused {
+                                engine.pause();
+                            }
+                        }
+                        Err(_) => self.state = PlayState::Stopped,
+                    }
+                }
+                self.engine = Some(engine);
+                self.output_device = device;
+            }
+            Err(e) => {
+                self.state = PlayState::Stopped;
+                self.notify(e);
+            }
+        }
+    }
+
+    /// Çalan parçada ileri ya da geri sarar.
+    fn seek_by(&mut self, secs: f64) {
+        if self.state == PlayState::Stopped {
+            return;
+        }
+        let duration = self.now_playing.as_ref().map_or(0.0, |t| t.duration_secs);
+        let target = (self.position() + secs).max(0.0);
+        let target = if duration > 1.0 { target.min(duration - 1.0) } else { target };
+        if let Some(Err(e)) = self.engine.as_ref().map(|engine| engine.seek(target)) {
+            self.status = e;
         }
     }
 
@@ -706,6 +999,7 @@ impl App {
         if let Some(engine) = self.engine.as_mut() {
             engine.stop();
         }
+        self.upcoming = None;
         self.state = PlayState::Stopped;
         self.seek_preview = None;
         if let Some(taskbar) = self.taskbar.as_mut() {
@@ -742,6 +1036,11 @@ impl App {
                     self.play_at(playlist, index);
                 }
             }
+            PlayState::Stopped if self.resume.is_some() && self.playing.is_some() => {
+                if let Some((playlist, index)) = self.playing {
+                    self.play_at(playlist, index);
+                }
+            }
             PlayState::Stopped => {
                 let index = self
                     .selected
@@ -754,6 +1053,15 @@ impl App {
 
     /// Sıradaki (ya da önceki) parçaya geçer. `auto`: parça kendiliğinden bitti.
     fn step(&mut self, forward: bool, auto: bool) {
+        if auto && self.sleep == Some(Sleep::EndOfTrack) {
+            self.sleep = None;
+            self.stop_keep_position();
+            return self.notify(tr("Sleep timer: playback stopped", "Uyku zamanlayıcısı: çalma durduruldu"));
+        }
+        // Kendiliğinden geçişte önceden seçilen parça çalınır (karışık çalmada da aynı parça).
+        if let Some(up) = self.upcoming.take().filter(|_| auto && forward) {
+            return self.play_at(up.playlist, up.index);
+        }
         if let Some((QUEUE, index)) = self.playing {
             return self.step_queue(index, forward, auto);
         }
@@ -890,7 +1198,7 @@ impl App {
     fn position(&self) -> f64 {
         match (&self.engine, self.state) {
             (Some(engine), PlayState::Playing | PlayState::Paused) => engine.position(),
-            _ => 0.0,
+            _ => self.resume.as_ref().map_or(0.0, |(_, position)| *position),
         }
     }
 
@@ -977,6 +1285,13 @@ impl App {
             if let Some(engine) = self.engine.as_mut() {
                 engine.set_volume(self.volume);
             }
+        }
+        let (forward, back) = ctx.input(|i| {
+            let plain = i.modifiers.is_none();
+            (plain && i.key_pressed(egui::Key::ArrowRight), plain && i.key_pressed(egui::Key::ArrowLeft))
+        });
+        if forward || back {
+            self.seek_by(if forward { SEEK_STEP_SECS } else { -SEEK_STEP_SECS });
         }
         let (space, delete, enter) = ctx.input(|i| {
             (
@@ -2006,9 +2321,11 @@ impl eframe::App for App {
         }
         self.autosave_tick();
 
+        self.gapless_tick();
         if self.state == PlayState::Playing && self.engine.as_ref().is_some_and(|e| e.finished()) {
             self.step(true, true);
         }
+        self.sleep_tick();
 
         if self.is_phone() {
             self.ui_phone(ctx);

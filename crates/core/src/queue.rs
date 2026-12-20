@@ -2,9 +2,11 @@
 //! Karıştırma ve tekrar birbirinden bağımsızdır; karıştırırken her parça bir
 //! kez çalınmadan sıra başa dönmez.
 
+use serde::{Deserialize, Serialize};
+
 use crate::track::Track;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Repeat {
     #[default]
     Off,
@@ -12,7 +14,8 @@ pub enum Repeat {
     One,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Queue {
     pub tracks: Vec<Track>,
     /// Çalınma sırası: `tracks` indeksleri.
