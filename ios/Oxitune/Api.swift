@@ -249,20 +249,27 @@ final class Api {
 
     /// Ağ hatasında adresi yeniden seçip bir kez daha dener.
     @discardableResult
-    private func call(_ path: String, post: Json? = nil, delete: Bool = false, query: [(String, String)] = []) async throws -> Data {
+    private func call(_ path: String, post: Json? = nil, delete: Bool = false, query: [(String, String)] = [],
+                      raw: (body: Data, type: String)? = nil) async throws -> Data {
         if active == nil {
             guard await reachable() else { throw ApiError(S.unreachable, 0) }
         }
         do {
-            return try await send(url(path, query), post, delete)
+            return try await send(url(path, query), post, delete, raw)
         } catch let e as ApiError {
             guard e.code == 0, await resolveServer() else { throw e }
-            return try await send(url(path, query), post, delete)
+            return try await send(url(path, query), post, delete, raw)
         }
     }
 
-    private func send(_ url: URL, _ post: Json?, _ delete: Bool) async throws -> Data {
+    private func send(_ url: URL, _ post: Json?, _ delete: Bool, _ raw: (body: Data, type: String)? = nil) async throws -> Data {
         var request = URLRequest(url: url)
+        if let raw {
+            request.httpMethod = "POST"
+            request.httpBody = raw.body
+            request.setValue(raw.type, forHTTPHeaderField: "Content-Type")
+            request.timeoutInterval = 60
+        }
         if let post {
             request.httpMethod = "POST"
             request.httpBody = try? JSONSerialization.data(withJSONObject: post)
@@ -496,6 +503,16 @@ final class Api {
 
     func removeFromPlaylist(_ playlistId: String, _ entryId: String) async throws {
         try await call("/Playlists/\(playlistId)/Items", delete: true, query: [("entryIds", entryId)])
+    }
+
+    /// Listenin kapağını değiştirir. Jellyfin görseli base64 metni olarak bekler.
+    func setCover(_ playlistId: String, jpeg: Data) async throws {
+        try await call("/Items/\(playlistId)/Images/Primary", raw: (jpeg.base64EncodedData(), "image/jpeg"))
+    }
+
+    /// Seçilen kapağı kaldırır; liste yeniden şarkılarından derlenen kapağa döner.
+    func removeCover(_ playlistId: String) async throws {
+        try await call("/Items/\(playlistId)/Images/Primary", delete: true)
     }
 
     /// Yalnızca çalma listesini siler; şarkılar kitaplıkta kalır.

@@ -66,6 +66,13 @@ enum S {
     static var sortTitle: String { t("Sırala", "Sort") }
     static var rename: String { t("Adını değiştir", "Rename") }
     static var save: String { t("Kaydet", "Save") }
+    static var changeCover: String { t("Kapağı değiştir", "Change cover") }
+    static var removeCover: String { t("Kapağı kaldır", "Remove cover") }
+    static var coverChanged: String { t("Kapak değiştirildi", "Cover changed") }
+    static var coverRemoved: String { t("Kapak kaldırıldı", "Cover removed") }
+    static var coverFailed: String { t("Bu görsel kullanılamadı.", "This image couldn't be used.") }
+    static var coverNotAllowed: String { t("Kapağı değiştirmek için sunucuda yönetici olman gerekiyor.", "You need to be a server administrator to change covers.") }
+    static var playlistOptions: String { t("Liste seçenekleri", "Playlist options") }
     static var deletePlaylist: String { t("Çalma Listesini Sil", "Delete Playlist") }
     static var deleteWarning: String { t("Liste kalıcı olarak silinir. Şarkılar kitaplığında kalır.", "The playlist is deleted permanently. Its songs stay in your library.") }
     static var delete: String { t("Sil", "Delete") }

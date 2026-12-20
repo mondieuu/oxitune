@@ -36,6 +36,7 @@ BYID = {t["Id"]: t for t in TRACKS}
 PLAYLISTS = {"p1": {"Name": "Sabah Listesi", "items": [("e1", "t00"), ("e2", "t03"), ("e3", "t07"), ("e4", "t08")]},
              "p2": {"Name": "Yol", "items": [("e5", "t05"), ("e6", "t11")]}}
 TOKEN = "mocktoken"
+COVERS = {}
 FAVORITES = {"t03"}
 PLAYED = []  # en son çalınan başta
 LYRICS = ["Sabah olur, yollar açılır", "Bir ses gelir uzaklardan", "", "İstasyonda bekler herkes", "Tren gelir, zaman durur", "Bir ışık yanar pencerede", "Ben hâlâ buradayım"]
@@ -65,6 +66,15 @@ class H(BaseHTTPRequestHandler):
         if not (hdr or key): return self.send(401)
         if p == "/Sessions/Logout": return self.send(204, raw=b"")
         m = re.match(r"^/Items/([^/]+)/Images/Primary$", p)
+        if m and self.command in ("POST", "DELETE"):
+            if self.command == "POST":
+                import base64
+                COVERS[m.group(1)] = base64.b64decode(body)
+                LOG.write("  kapak %s %d bayt tur=%s jpeg=%s\n" % (m.group(1), len(COVERS[m.group(1)]), self.headers.get("Content-Type"), COVERS[m.group(1)][:2] == b"\xff\xd8")); LOG.flush()
+            else:
+                COVERS.pop(m.group(1), None)
+            return self.send(204, raw=b"")
+        if m and m.group(1) in COVERS: return self.send(200, raw=COVERS[m.group(1)], ctype="image/jpeg")
         if m:
             i = m.group(1)
             for al in ALBUMS:
@@ -122,7 +132,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/Items":
             kind = q.get("includeItemTypes", [""])[0]
             if kind == "Playlist":
-                return self.send(200, {"Items": [{"Id": i, "Name": pl["Name"], "ChildCount": len(pl["items"]), "RunTimeTicks": TICKS * len(pl["items"]), "ImageTags": {}} for i, pl in PLAYLISTS.items()]})
+                return self.send(200, {"Items": [{"Id": i, "Name": pl["Name"], "ChildCount": len(pl["items"]), "RunTimeTicks": TICKS * len(pl["items"]), "ImageTags": ({"Primary": str(len(COVERS[i]))} if i in COVERS else {})} for i, pl in PLAYLISTS.items()]})
             if kind == "MusicAlbum":
                 return self.send(200, {"Items": [{"Id": a[0], "Name": a[1], "AlbumArtist": a[2], "ChildCount": 4, "RunTimeTicks": TICKS * 4} for a in ALBUMS]})
             items = sorted(TRACKS, key=lambda t: t["Name"])

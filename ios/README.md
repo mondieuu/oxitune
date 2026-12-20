@@ -14,7 +14,7 @@ Uygulamada gömülü bir sunucu yoktur: ilk açılışta kendi Jellyfin adresini
 - Şarkı sözleri (sunucuda varsa; zaman bilgisi olanlar çalarken ilerler)
 - Listeleri ya da tek şarkıları telefona indirme (96 / 128 / 192 kbps mp3 ya da orijinal dosya) ve çevrimdışı dinleme
 - Mobil veride akış kalitesi seçimi
-- Çalma listesi oluşturma, yeniden adlandırma, silme, şarkı ekleme ve çıkarma
+- Çalma listesi oluşturma, yeniden adlandırma, silme, kapak değiştirme, şarkı ekleme ve çıkarma
 - Koyu ve açık tema; Türkçe ve İngilizce
 - Güncelleme denetimi: yeni sürüm çıktığını haber verir (kurulum yine Xcode ile yapılır)
 

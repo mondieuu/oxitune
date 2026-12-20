@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 enum Session { case loading, loggedOut, loggedIn }
 
@@ -43,6 +44,7 @@ final class AppModel {
     private(set) var lyrics: [LyricLine]?
     private(set) var lyricsFor: String?
     /// Güncelleme denetiminin sonucu (uyarı penceresinde gösterilir).
+    private(set) var coverBusy = false
     var updateNotice: UpdateNotice?
     private(set) var checkingUpdate = false
     var tab = Tab.playlists
@@ -732,6 +734,59 @@ final class AppModel {
         edit(S.renamed(clean)) { [self] in
             try await api.renamePlaylist(playlist.id, clean)
             if openId == playlist.id { header?.title = clean }
+        }
+    }
+
+    /// Kapağı kare kırpıp küçülterek yükler.
+    func setCover(_ playlist: Playlist, _ image: UIImage) {
+        guard let jpeg = Self.coverData(image) else { return toast(S.coverFailed) }
+        coverBusy = true
+        Task {
+            defer { coverBusy = false }
+            do {
+                try await api.setCover(playlist.id, jpeg: jpeg)
+                toast(S.coverChanged)
+                try await reloadCover(playlist)
+            } catch let e as ApiError {
+                if let message = handle(e) { toast(e.code == 403 ? S.coverNotAllowed : message) }
+            } catch {}
+        }
+    }
+
+    func removeCover(_ playlist: Playlist) {
+        Task {
+            do {
+                try await api.removeCover(playlist.id)
+                toast(S.coverRemoved)
+                try await reloadCover(playlist)
+            } catch let e as ApiError {
+                if let message = handle(e) { toast(e.code == 403 ? S.coverNotAllowed : message) }
+            } catch {}
+        }
+    }
+
+    /// Kapak değişince sunucu yeni bir etiket verir; liste ve açık başlık onunla yenilenir.
+    private func reloadCover(_ playlist: Playlist) async throws {
+        playlists = try await api.playlists()
+        if let now = playlists.first(where: { $0.id == playlist.id }), openId == playlist.id {
+            header?.imageTag = now.imageTag
+        }
+    }
+
+    private static func coverData(_ image: UIImage) -> Data? {
+        let side = min(image.size.width, image.size.height)
+        guard side > 0 else { return nil }
+        let target = min(side * image.scale, 1000)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: target, height: target), format: format)
+        let scale = target / side
+        return renderer.jpegData(withCompressionQuality: 0.88) { _ in
+            // Ortadan kare kırpılır.
+            let width = image.size.width * scale
+            let height = image.size.height * scale
+            image.draw(in: CGRect(x: (target - width) / 2, y: (target - height) / 2, width: width, height: height))
         }
     }
 

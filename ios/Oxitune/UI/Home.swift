@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 // MARK: - Ana ekran "Müziğim"
@@ -31,6 +32,7 @@ private struct HomeTab: View {
     let bottomPad: CGFloat
     let onMore: (Track) -> Void
     let onCreate: () -> Void
+    @State private var deleting: Playlist?
 
     private let columns = [GridItem(.adaptive(minimum: 148), spacing: 16, alignment: .top)]
 
@@ -56,6 +58,14 @@ private struct HomeTab: View {
         }
         .scrollDismissesKeyboard(.immediately)
         .refreshable { await vm.refreshNow() }
+        .alert(S.deleteQuestion(deleting?.title ?? ""), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+            Button(S.cancel, role: .cancel) {}
+            Button(S.delete, role: .destructive) {
+                if let deleting { vm.deletePlaylist(deleting) }
+            }
+        } message: {
+            Text(S.deleteWarning)
+        }
     }
 
     private func header(searching: Bool) -> some View {
@@ -158,6 +168,11 @@ private struct HomeTab: View {
             if !vm.offline.isOffline { NewPlaylistCard(onClick: onCreate) }
             ForEach(vm.playlists) { playlist in
                 PlaylistCard(playlist: playlist, coverUrl: vm.api.coverUrl(playlist)) { vm.openPlaylist(playlist) }
+                    .contextMenu {
+                        if !vm.offline.isOffline && playlist.id != Offline.singlesId {
+                            Button(role: .destructive) { deleting = playlist } label: { Label(S.deletePlaylist, systemImage: "trash") }
+                        }
+                    }
             }
             // Tek tek indirilen şarkılar (çevrimdışıyken zaten listelerin arasında gelir)
             if !vm.offline.isOffline, let singles = vm.offline.saved(Offline.singlesId) {
@@ -248,6 +263,8 @@ struct DetailScreen: View {
     @State private var query = ""
     @State private var sorting = false
     @State private var renaming = false
+    @State private var pickingCover = false
+    @State private var pickedCover: PhotosPickerItem?
 
     private func stopSearch() {
         searching = false
@@ -272,6 +289,21 @@ struct DetailScreen: View {
                             if searching { stopSearch() } else { searching = true }
                         }
                         NavIcon(icon: "arrow.up.arrow.down", label: S.sortTitle) { sorting = true }
+                    }
+                    if let header, isPlaylist, !vm.offline.isOffline {
+                        Menu {
+                            Button { renaming = true } label: { Label(S.rename, systemImage: "pencil") }
+                            Button { pickingCover = true } label: { Label(S.changeCover, systemImage: "photo") }
+                            if !header.imageTag.isBlank {
+                                Button { vm.removeCover(header) } label: { Label(S.removeCover, systemImage: "photo.badge.minus") }
+                            }
+                            Button(role: .destructive) { confirmDelete = true } label: { Label(S.deletePlaylist, systemImage: "trash") }
+                        } label: {
+                            Image(systemName: "ellipsis.circle").font(.oxi(21, weight: .medium)).foregroundStyle(Palette.accent)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(S.playlistOptions)
                     }
                 }
                 .frame(height: 44)
@@ -334,6 +366,18 @@ struct DetailScreen: View {
             SortSheet(selected: vm.sort) { sort in
                 vm.chooseSort(sort)
                 sorting = false
+            }
+        }
+        .photosPicker(isPresented: $pickingCover, selection: $pickedCover, matching: .images)
+        .onChange(of: pickedCover) { _, item in
+            guard let item, let header = vm.header else { return }
+            pickedCover = nil
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
+                    vm.setCover(header, image)
+                } else {
+                    vm.toast(S.coverFailed)
+                }
             }
         }
         .nameDialog(isPresented: $renaming, title: S.rename, confirm: S.save, initial: header?.title ?? "") { name in
