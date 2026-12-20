@@ -14,10 +14,10 @@ struct UploadScreen: View {
         @Bindable var fields = upload
         VStack(spacing: 0) {
             HStack {
-                Text(S.uploadSong).font(.system(size: 20, weight: .bold)).foregroundStyle(Palette.textPrimary)
+                Text(S.uploadSong).font(.oxi(20, weight: .bold)).foregroundStyle(Palette.textPrimary)
                 Spacer()
                 Button { upload.close() } label: {
-                    Text(S.close).font(.system(size: 17)).foregroundStyle(Palette.accent).padding(.leading, 16).padding(.vertical, 8)
+                    Text(S.close).font(.oxi(17)).foregroundStyle(Palette.accent).padding(.leading, 16).padding(.vertical, 8)
                 }
                 .buttonStyle(Bounce())
             }
@@ -30,7 +30,7 @@ struct UploadScreen: View {
                     switch upload.stage {
                     case .pick:
                         Spacer().frame(height: 40)
-                        Text(S.uploadHint).font(.system(size: 15)).foregroundStyle(Palette.textSecondary).multilineTextAlignment(.center)
+                        Text(S.uploadHint).font(.oxi(15)).foregroundStyle(Palette.textSecondary).multilineTextAlignment(.center)
                         Spacer().frame(height: 24)
                         TintedButton(text: S.chooseFile, icon: "plus") { picking = true }
                     case .sending:
@@ -39,9 +39,9 @@ struct UploadScreen: View {
                         Waiting(text: S.addingToLibrary)
                     case .done:
                         Spacer().frame(height: 60)
-                        Image(systemName: "checkmark.circle.fill").font(.system(size: 52)).foregroundStyle(Palette.accent)
+                        Image(systemName: "checkmark.circle.fill").font(.oxi(52)).foregroundStyle(Palette.accent)
                         Spacer().frame(height: 16)
-                        Text(upload.doneText).font(.system(size: 17)).foregroundStyle(Palette.textPrimary).multilineTextAlignment(.center)
+                        Text(upload.doneText).font(.oxi(17)).foregroundStyle(Palette.textPrimary).multilineTextAlignment(.center)
                         Spacer().frame(height: 28)
                         TintedButton(text: S.uploadAnother, icon: "plus") {
                             upload.reset()
@@ -52,7 +52,7 @@ struct UploadScreen: View {
                         Artwork(url: URL(string: upload.cover), seed: upload.title, corner: 12).frame(width: 190, height: 190)
                         Spacer().frame(height: 12)
                         if !upload.sure {
-                            Text(S.checkInfo).font(.system(size: 13)).foregroundStyle(Palette.textSecondary).multilineTextAlignment(.center)
+                            Text(S.checkInfo).font(.oxi(13)).foregroundStyle(Palette.textSecondary).multilineTextAlignment(.center)
                         }
                         field(S.songTitle, $fields.title)
                         field(S.artistName, $fields.artist)
@@ -63,7 +63,7 @@ struct UploadScreen: View {
                             choosingList = true
                         }
                         HStack {
-                            Text(S.foundOnline).font(.system(size: 13)).foregroundStyle(Palette.textSecondary)
+                            Text(S.foundOnline).font(.oxi(13)).foregroundStyle(Palette.textSecondary)
                             Spacer()
                             if upload.searching {
                                 ProgressView().controlSize(.small).tint(Palette.textSecondary)
@@ -72,7 +72,7 @@ struct UploadScreen: View {
                                     focused = false
                                     upload.searchAgain()
                                 } label: {
-                                    Text(S.searchAgain).font(.system(size: 15)).foregroundStyle(Palette.accent).padding(.vertical, 8)
+                                    Text(S.searchAgain).font(.oxi(15)).foregroundStyle(Palette.accent).padding(.vertical, 8)
                                 }
                                 .buttonStyle(Bounce())
                             }
@@ -85,12 +85,12 @@ struct UploadScreen: View {
                                 HStack(spacing: 12) {
                                     Artwork(url: URL(string: match.cover), seed: match.title, corner: 6).frame(width: 48, height: 48)
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(match.title).font(.system(size: 16)).foregroundStyle(Palette.textPrimary).lineLimit(1)
-                                        Text("\(match.artist) · \(match.album)").font(.system(size: 13)).foregroundStyle(Palette.textSecondary).lineLimit(1)
+                                        Text(match.title).font(.oxi(16)).foregroundStyle(Palette.textPrimary).lineLimit(1)
+                                        Text("\(match.artist) · \(match.album)").font(.oxi(13)).foregroundStyle(Palette.textSecondary).lineLimit(1)
                                     }
                                     Spacer()
                                     if match == upload.chosen {
-                                        Image(systemName: "checkmark").font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.accent)
+                                        Image(systemName: "checkmark").font(.oxi(17, weight: .semibold)).foregroundStyle(Palette.accent)
                                     }
                                 }
                                 .padding(.vertical, 7)
@@ -101,7 +101,7 @@ struct UploadScreen: View {
                     }
                     if let error = upload.error {
                         Spacer().frame(height: 18)
-                        Text(error).font(.system(size: 15)).foregroundStyle(Palette.accent).multilineTextAlignment(.center)
+                        Text(error).font(.oxi(15)).foregroundStyle(Palette.accent).multilineTextAlignment(.center)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -129,9 +129,9 @@ struct UploadScreen: View {
 
     private func field(_ label: String, _ value: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.system(size: 13)).foregroundStyle(Palette.textSecondary).padding(.leading, 4)
+            Text(label).font(.oxi(13)).foregroundStyle(Palette.textSecondary).padding(.leading, 4)
             TextField("", text: value)
-                .font(.system(size: 17))
+                .font(.oxi(17))
                 .foregroundStyle(Palette.textPrimary)
                 .tint(Palette.accent)
                 .textInputAutocapitalization(.words)
@@ -152,7 +152,7 @@ private struct Waiting: View {
         Spacer().frame(height: 90)
         ProgressView().controlSize(.large).tint(Palette.accent)
         Spacer().frame(height: 18)
-        Text(text).font(.system(size: 15)).foregroundStyle(Palette.textSecondary).multilineTextAlignment(.center)
+        Text(text).font(.oxi(15)).foregroundStyle(Palette.textSecondary).multilineTextAlignment(.center)
     }
 }
 
@@ -164,7 +164,7 @@ private struct ListSheet: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                Text(S.whichPlaylist).font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.textPrimary)
+                Text(S.whichPlaylist).font(.oxi(17, weight: .semibold)).foregroundStyle(Palette.textPrimary)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 8)
                 MenuRow(text: S.newPlaylistTitle, color: Palette.accent, action: onCreate)
@@ -179,7 +179,7 @@ private struct ListSheet: View {
                     } label: {
                         HStack(spacing: 12) {
                             Artwork(url: vm.api.coverUrl(list, size: 160), seed: list.title, corner: 6).frame(width: 44, height: 44)
-                            Text(list.title).font(.system(size: 17)).foregroundStyle(Palette.textPrimary).lineLimit(1)
+                            Text(list.title).font(.oxi(17)).foregroundStyle(Palette.textPrimary).lineLimit(1)
                             Spacer()
                         }
                         .padding(.horizontal, 20)

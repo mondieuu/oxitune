@@ -3,7 +3,7 @@ import Observation
 
 enum Session { case loading, loggedOut, loggedIn }
 
-enum Tab: Int, CaseIterable { case playlists, albums, songs, genres }
+enum Tab: Int, CaseIterable { case playlists, albums, artists, songs, genres }
 
 /// Bütün uygulama durumu (Android'deki MainViewModel karşılığı).
 @MainActor
@@ -32,6 +32,19 @@ final class AppModel {
     private(set) var albums: [Playlist] = []
     private(set) var songs: [Track] = []
     private(set) var genres: [Playlist] = []
+    private(set) var artists: [Playlist] = []
+    private(set) var favorites: Set<String> = []
+    /// Hazır listeler yalnızca sunucu varken görünür.
+    var smartLists: [Playlist] { offline.isOffline ? [] : Smart.allCases.map(\.playlist) }
+    private(set) var theme: Theme
+    private(set) var streamQuality: Quality
+    private(set) var normalize: Bool
+    /// Açık sözler: nil = yükleniyor.
+    private(set) var lyrics: [LyricLine]?
+    private(set) var lyricsFor: String?
+    /// Güncelleme denetiminin sonucu (uyarı penceresinde gösterilir).
+    var updateNotice: UpdateNotice?
+    private(set) var checkingUpdate = false
     var tab = Tab.playlists
     var settingsOpen = false
     var adderOpen = false // açık listeye şarkı ekleme ekranı
@@ -85,7 +98,10 @@ final class AppModel {
         self.prefs = prefs
         self.api = api
         self.offline = offline
-        player = Player(api: api)
+        player = Player(api: api, prefs: prefs)
+        theme = prefs.theme
+        streamQuality = prefs.streamQuality
+        normalize = prefs.normalize
         username = prefs.username
         server = prefs.server
         quality = prefs.quality
@@ -115,6 +131,7 @@ final class AppModel {
                 session = .loggedOut
             } else {
                 session = .loggedIn
+                player.restore()
                 loadHome()
             }
         }
@@ -217,17 +234,41 @@ final class AppModel {
             case .playlist: found = playlists.first { $0.id == saved.list.id }
             case .album: found = albums.first { $0.id == saved.list.id }
             case .genre: found = genres.first { $0.id == saved.list.id }
+            case .artist: found = artists.first { $0.id == saved.list.id }
+            case .smart: found = nil
             }
             guard let list = found else { continue }
-            let content = list.kind == .genre ? genreTracks(list) : try await api.tracks(list)
+            let content = list.isLocal ? localTracks(list) : try await api.tracks(list)
             // Boş yanıt büyük ihtimalle süren bir taramadır; indirilenleri silme.
             if !content.isEmpty && offline.saved(list.id) != nil { offline.save(list, content, saved.quality) }
         }
         offline.startIfNeeded()
     }
 
-    private func genreTracks(_ genre: Playlist) -> [Track] {
-        songs.filter { $0.genre.ifBlank(Self.other) == genre.title }
+    /// Türün ya da sanatçının parçaları: kitaplıktaki şarkılardan süzülür.
+    private func localTracks(_ list: Playlist) -> [Track] {
+        list.kind == .artist
+            ? songs.filter { $0.artistNames.contains(list.title) }
+            : songs.filter { $0.genre.ifBlank(Self.other) == list.title }
+    }
+
+    /// Aşağı çekip yenileme: kitaplığı sunucudan baştan okur.
+    func refreshNow() async {
+        if offline.isOffline {
+            await reconnect()
+            return
+        }
+        do {
+            playlists = try await api.playlists()
+            showSongs(try await api.allTracks())
+            albums = try await api.albums()
+            libraryLoadedAt = ProcessInfo.processInfo.systemUptime
+            homeError = nil
+            if let open = header, open.id == openId, open.kind == .smart { loadPlaylist(open) }
+            try await syncDownloads()
+        } catch let e as ApiError {
+            if e.code == 0 { goOffline() } else if let message = handle(e) { toast(message) }
+        } catch {}
     }
 
     /// Çalma listelerini, parça sayısı değiştiyse albümleri ve şarkıları da yeniler.
@@ -322,6 +363,10 @@ final class AppModel {
         albums = []
         songs = []
         genres = []
+        artists = []
+        favorites = []
+        lyrics = nil
+        lyricsFor = nil
         settingsOpen = false
         upload.close()
         adderOpen = false
@@ -399,6 +444,144 @@ final class AppModel {
                 covers: covers
             )
         }.stableSorted({ ($0.title == Self.other ? 1 : 0, -$0.trackCount) }, by: { $0 < $1 })
+
+        // Sanatçılar: birleşik yazılan adlar ("A, B") ayrı ayrı sayılır.
+        var artistNames: [String] = []
+        var byArtist: [String: [Track]] = [:]
+        for track in list {
+            for name in track.artistNames {
+                if byArtist[name] == nil { artistNames.append(name) }
+                byArtist[name, default: []].append(track)
+            }
+        }
+        artists = artistNames.map { name -> Playlist in
+            let tracks = byArtist[name] ?? []
+            var albums = Set<String>()
+            var covers: [String] = []
+            for t in tracks where covers.count < 4 && albums.insert(t.imageId).inserted { covers.append(t.imageId) }
+            return Playlist(
+                id: "artist:\(name)",
+                title: name,
+                trackCount: tracks.count,
+                duration: tracks.reduce(0) { $0 + $1.duration },
+                kind: .artist,
+                covers: covers
+            )
+        }.stableSorted({ fold($0.title) }, by: { $0 < $1 })
+
+        // Çevrimdışıyken sunucudaki favori bilgisi gelmez; son bilinen korunur.
+        if !offline.isOffline { favorites = Set(list.filter(\.favorite).map(\.id)) }
+    }
+
+    // MARK: - Favoriler, sıra, tek şarkı indirme
+
+    func isFavorite(_ track: Track?) -> Bool { track.map { favorites.contains($0.id) } ?? false }
+
+    func toggleFavorite(_ track: Track) {
+        if offline.isOffline { return toast(S.needsConnection) }
+        let on = !favorites.contains(track.id)
+        // Önce ekranda değişir; sunucu reddederse geri alınır.
+        if on { favorites.insert(track.id) } else { favorites.remove(track.id) }
+        Task {
+            do {
+                try await api.setFavorite(track.id, on)
+                toast(on ? S.favoriteAdded : S.favoriteRemoved)
+                if let open = header, open.id == openId, Smart(open) == .favorites { loadPlaylist(open) }
+            } catch let e as ApiError {
+                if on { favorites.remove(track.id) } else { favorites.insert(track.id) }
+                if let message = handle(e) { toast(message) }
+            } catch {}
+        }
+    }
+
+    func playNext(_ track: Track) {
+        player.playNext(track)
+        toast(S.willPlayNext)
+    }
+
+    func addToQueue(_ track: Track) {
+        player.addToQueue(track)
+        toast(S.addedToQueue)
+    }
+
+    func toggleSongDownload(_ track: Track) {
+        let was = offline.isSingle(track.id)
+        offline.retry()
+        offline.toggleSingle(track, quality)
+        offline.startIfNeeded()
+        toast(was ? S.songDownloadRemoved : S.songDownloading)
+        refreshOfflineView()
+    }
+
+    /// Parçanın (ilk) sanatçısının sayfasını açar.
+    func openArtist(of track: Track) {
+        guard let name = track.artistNames.first, let artist = artists.first(where: { $0.title == name }) else { return }
+        nowOpen = false
+        settingsOpen = false
+        tab = .artists
+        openPlaylist(artist)
+    }
+
+    // MARK: - Görünüm ve çalma ayarları
+
+    func chooseTheme(_ value: Theme) {
+        theme = value
+        prefs.theme = value
+    }
+
+    func chooseStreamQuality(_ value: Quality) {
+        streamQuality = value
+        prefs.streamQuality = value
+    }
+
+    func chooseNormalize(_ value: Bool) {
+        normalize = value
+        prefs.normalize = value
+        player.refreshVolume()
+    }
+
+    // MARK: - Şarkı sözleri
+
+    /// Çalan şarkının sözlerini (daha önce alınmadıysa) sunucudan ister.
+    func loadLyrics() {
+        guard let track = player.current, lyricsFor != track.id else { return }
+        lyricsFor = track.id
+        lyrics = nil
+        if offline.isOffline {
+            lyrics = []
+            return
+        }
+        Task {
+            let lines = (try? await api.lyrics(track.id)) ?? []
+            if lyricsFor == track.id { lyrics = lines }
+        }
+    }
+
+    // MARK: - Güncelleme denetimi
+
+    struct UpdateNotice: Identifiable {
+        let id = UUID()
+        var title: String
+        var text: String
+        var url: URL?
+    }
+
+    /// GitHub'daki son iOS sürümüne bakar. Uygulama kendini güncelleyemez; yalnızca haber verir.
+    func checkForUpdate() {
+        if checkingUpdate { return }
+        checkingUpdate = true
+        Task {
+            defer { checkingUpdate = false }
+            guard let latest = await Updates.latest() else {
+                updateNotice = UpdateNotice(title: S.checkUpdates, text: S.updateFailed)
+                return
+            }
+            if Updates.isNewer(latest.version, than: Build.version) {
+                updateNotice = UpdateNotice(title: S.updateAvailable(latest.version), text: S.updateHow, url: latest.page)
+            } else {
+                updateNotice = UpdateNotice(title: S.upToDate, text: S.upToDateText(Build.version))
+            }
+        }
     }
 
     func chooseLanguage(_ language: Language) {
@@ -410,8 +593,8 @@ final class AppModel {
         header = playlist
         openId = playlist.id
         sort = prefs.sortOf(playlist.id)
-        if playlist.kind == .genre {
-            tracks = genreTracks(playlist)
+        if playlist.isLocal {
+            tracks = localTracks(playlist)
             return
         }
         tracks = nil
@@ -422,7 +605,8 @@ final class AppModel {
         let id = playlist.id
         Task {
             do {
-                let list = offline.isOffline ? offline.tracksOf(playlist) : try await api.tracks(playlist)
+                let local = offline.isOffline || playlist.id == Offline.singlesId
+                let list = local ? offline.tracksOf(playlist) : try await api.tracks(playlist)
                 if openId == id {
                     var copy = playlist
                     copy.trackCount = list.count
@@ -455,7 +639,7 @@ final class AppModel {
 
     /// Ekleme ekranında içine girilen türün ya da listenin parçaları.
     func tracksOf(_ playlist: Playlist) async -> [Track] {
-        if playlist.kind == .genre { return genreTracks(playlist) }
+        if playlist.isLocal { return localTracks(playlist) }
         do {
             return try await api.tracks(playlist)
         } catch let e as ApiError {

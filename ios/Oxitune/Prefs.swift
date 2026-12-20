@@ -6,6 +6,8 @@ enum Build {
     static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.5"
 }
 
+enum Theme: String, CaseIterable { case system = "System", dark = "Dark", light = "Light" }
+
 /// Kalıcı ayarlar: sunucu adresi ve Jellyfin oturumu. Belirteç Anahtar Zinciri'nde, gerisi UserDefaults'ta durur.
 final class Prefs {
     private let sp = UserDefaults.standard
@@ -53,6 +55,33 @@ final class Prefs {
     var quality: Quality {
         get { Quality(rawValue: sp.string(forKey: "quality") ?? "") ?? .normal }
         set { sp.set(newValue.rawValue, forKey: "quality") }
+    }
+
+    /// Mobil veride akış kalitesi (Wi-Fi'da her zaman orijinal).
+    var streamQuality: Quality {
+        get { Quality(rawValue: sp.string(forKey: "stream_quality") ?? "") ?? .original }
+        set { sp.set(newValue.rawValue, forKey: "stream_quality") }
+    }
+
+    var normalize: Bool {
+        get { sp.object(forKey: "normalize") as? Bool ?? true }
+        set { sp.set(newValue, forKey: "normalize") }
+    }
+
+    var theme: Theme {
+        get { Theme(rawValue: sp.string(forKey: "theme") ?? "") ?? .dark }
+        set { sp.set(newValue.rawValue, forKey: "theme") }
+    }
+
+    /// Kaldığı yerden devam için saklanan sıra ve konum.
+    var resumeQueue: Data? {
+        get { sp.data(forKey: "resume_queue") }
+        set { sp.set(newValue, forKey: "resume_queue") }
+    }
+
+    var resumePoint: [String: Double] {
+        get { sp.dictionary(forKey: "resume_point") as? [String: Double] ?? [:] }
+        set { sp.set(newValue, forKey: "resume_point") }
     }
 
     var wifiOnly: Bool {

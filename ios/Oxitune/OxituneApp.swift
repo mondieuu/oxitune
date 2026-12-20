@@ -11,7 +11,7 @@ struct OxituneApp: App {
         WindowGroup {
             OxituneRoot()
                 .environment(vm)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(vm.theme == .system ? nil : (vm.theme == .light ? .light : .dark))
                 .tint(Palette.accent)
         }
         .onChange(of: phase) { _, now in

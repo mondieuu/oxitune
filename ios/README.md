@@ -6,11 +6,17 @@ Uygulamada gömülü bir sunucu yoktur: ilk açılışta kendi Jellyfin adresini
 
 ## Özellikler
 
-- Listeler, albümler, şarkılar ve türler; arama
+- Listeler, albümler, sanatçılar, şarkılar ve türler; arama
+- Favoriler ve hazır listeler: En Çok Çalınan, Son Çalınan, Son Eklenen (Jellyfin ile eşitlenir)
 - Mini çalar ve tam ekran çalar, karıştırma, yineleme, arka planda çalma, kilit ekranı denetimleri
-- Listeleri telefona indirme (96 / 128 / 192 kbps mp3 ya da orijinal dosya) ve çevrimdışı dinleme
+- Sıra: "Sıradaki çal", "Sıraya ekle", sırayı düzenleme; şarkılar arasında kesintisiz geçiş
+- Kaldığı yerden devam, uyku zamanlayıcısı, ses dengeleme, AirPlay / ses çıkışı seçimi
+- Şarkı sözleri (sunucuda varsa; zaman bilgisi olanlar çalarken ilerler)
+- Listeleri ya da tek şarkıları telefona indirme (96 / 128 / 192 kbps mp3 ya da orijinal dosya) ve çevrimdışı dinleme
+- Mobil veride akış kalitesi seçimi
 - Çalma listesi oluşturma, yeniden adlandırma, silme, şarkı ekleme ve çıkarma
-- Türkçe ve İngilizce
+- Koyu ve açık tema; Türkçe ve İngilizce
+- Güncelleme denetimi: yeni sürüm çıktığını haber verir (kurulum yine Xcode ile yapılır)
 
 ## Telefona kurma
 

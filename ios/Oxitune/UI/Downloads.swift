@@ -19,10 +19,10 @@ struct DownloadButton: View {
             } label: {
                 ZStack {
                     if saved == nil {
-                        Image(systemName: "arrow.down.circle").font(.system(size: 21, weight: .medium))
+                        Image(systemName: "arrow.down.circle").font(.oxi(21, weight: .medium))
                             .accessibilityLabel(S.download)
                     } else if done >= total {
-                        Image(systemName: "checkmark.circle.fill").font(.system(size: 21, weight: .medium))
+                        Image(systemName: "checkmark.circle.fill").font(.oxi(21, weight: .medium))
                             .accessibilityLabel(S.downloaded)
                     } else {
                         Circle().stroke(Palette.fill, lineWidth: 2.5)
@@ -31,7 +31,7 @@ struct DownloadButton: View {
                             .stroke(Palette.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                             .frame(width: 24, height: 24)
-                        Image(systemName: "arrow.down").font(.system(size: 10, weight: .bold))
+                        Image(systemName: "arrow.down").font(.oxi(10, weight: .bold))
                             .accessibilityLabel(S.downloading(done, total))
                     }
                 }
@@ -80,12 +80,12 @@ struct DownloadStatus: View {
             let retry = done < total && (offline.noSpace || done + failed >= total) && !offline.isOffline
             if retry {
                 Button { vm.retryDownloads() } label: {
-                    Text(text).font(.system(size: 13)).foregroundStyle(Palette.accent)
+                    Text(text).font(.oxi(13)).foregroundStyle(Palette.accent)
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 4)
             } else {
-                Text(text).font(.system(size: 13)).foregroundStyle(Palette.textSecondary).padding(.top, 4)
+                Text(text).font(.oxi(13)).foregroundStyle(Palette.textSecondary).padding(.top, 4)
             }
         }
     }
@@ -99,23 +99,23 @@ private struct QualitySheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text(S.downloadQuality).font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.textPrimary)
+                Text(S.downloadQuality).font(.oxi(17, weight: .semibold)).foregroundStyle(Palette.textPrimary)
                     .padding(.horizontal, 20)
-                Text(S.downloadHint).font(.system(size: 13)).foregroundStyle(Palette.textSecondary)
+                Text(S.downloadHint).font(.oxi(13)).foregroundStyle(Palette.textSecondary)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 4)
                 Spacer().frame(height: 8)
                 ForEach(Quality.allCases, id: \.self) { quality in
                     Button { onSelect(quality) } label: {
                         HStack(spacing: 0) {
-                            Text(S.quality(quality)).font(.system(size: 17))
+                            Text(S.quality(quality)).font(.oxi(17))
                                 .foregroundStyle(quality == selected ? Palette.accent : Palette.textPrimary)
                             Spacer()
                             // Özgün dosyalar ortalama 285 kbps; kesin boyut inince belli olur.
                             let kbps = quality.kbps > 0 ? quality.kbps : 285
-                            Text("~" + S.size(Int64(seconds * Double(kbps) * 125))).font(.system(size: 15)).foregroundStyle(Palette.textSecondary)
+                            Text("~" + S.size(Int64(seconds * Double(kbps) * 125))).font(.oxi(15)).foregroundStyle(Palette.textSecondary)
                             Spacer().frame(width: 10)
-                            Image(systemName: "checkmark").font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.accent)
+                            Image(systemName: "checkmark").font(.oxi(17, weight: .semibold)).foregroundStyle(Palette.accent)
                                 .opacity(quality == selected ? 1 : 0)
                                 .frame(width: 22)
                         }

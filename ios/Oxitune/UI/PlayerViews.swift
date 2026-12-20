@@ -12,8 +12,8 @@ struct MiniPlayer: View {
             Artwork(url: player.artUrl, seed: player.current?.album ?? "", corner: 8).frame(width: 44, height: 44)
             Spacer().frame(width: 12)
             VStack(alignment: .leading, spacing: 1) {
-                Text(player.current?.title ?? "").font(.system(size: 15, weight: .medium)).foregroundStyle(Palette.textPrimary).lineLimit(1)
-                Text(player.current?.artist ?? "").font(.system(size: 13)).foregroundStyle(Palette.textSecondary).lineLimit(1)
+                Text(player.current?.title ?? "").font(.oxi(15, weight: .medium)).foregroundStyle(Palette.textPrimary).lineLimit(1)
+                Text(player.current?.artist ?? "").font(.oxi(13)).foregroundStyle(Palette.textSecondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             IconControl(icon: player.isPlaying ? "pause.fill" : "play.fill", label: S.playPause, box: 44, size: 22) { player.togglePlay() }
@@ -21,19 +21,19 @@ struct MiniPlayer: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 64)
-        .background(Color(hex: 0x2C2C2E, alpha: 0.95))
+        .background(Palette.elevated2.opacity(0.97))
         .overlay(alignment: .bottom) {
             // Alt kenarda ince ilerleme çizgisi
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Color.white.opacity(0.08)
+                    Palette.fill
                     Palette.accent.frame(width: geo.size.width * progress)
                 }
             }
             .frame(height: 2)
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: .black.opacity(0.5), radius: 18, y: 6)
+        .shadow(color: .black.opacity(0.35), radius: 18, y: 6)
         .contentShape(Rectangle())
         .onTapGesture { vm.nowOpen = true }
         .frame(maxWidth: 720)
@@ -51,7 +51,7 @@ private struct IconControl: View {
 
     var body: some View {
         Button(action: onClick) {
-            Image(systemName: icon).font(.system(size: size)).foregroundStyle(tint)
+            Image(systemName: icon).font(.oxi(size)).foregroundStyle(tint)
                 .frame(width: box, height: box)
                 .contentShape(Rectangle())
         }
@@ -66,6 +66,9 @@ struct NowPlaying: View {
     @Environment(AppModel.self) private var vm
     @State private var drag: CGFloat = 0
     @State private var seeking: Double?
+    @State private var showLyrics = false
+    @State private var showQueue = false
+    @State private var showSleep = false
 
     var body: some View {
         let player = vm.player
@@ -86,17 +89,40 @@ struct NowPlaying: View {
                 .accessibilityLabel(S.close)
                 .frame(maxWidth: .infinity)
 
-                // Duraklatılınca kapak küçülür, çalınca yaylanarak büyür.
-                Artwork(url: player.artUrl, seed: album, corner: 14)
-                    .frame(maxWidth: 400)
-                    .scaleEffect(player.isPlaying ? 1 : 0.82)
-                    .shadow(color: .black.opacity(0.45), radius: player.isPlaying ? 24 : 12, y: 12)
-                    .animation(.spring(response: 0.55, dampingFraction: 0.72), value: player.isPlaying)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.vertical, 16)
+                if showLyrics {
+                    LyricsView(lines: vm.lyrics, position: position) { player.seek(to: $0) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.vertical, 12)
+                        .transition(.opacity)
+                } else {
+                    // Duraklatılınca kapak küçülür, çalınca yaylanarak büyür.
+                    Artwork(url: player.artUrl, seed: album, corner: 14)
+                        .frame(maxWidth: 400)
+                        .scaleEffect(player.isPlaying ? 1 : 0.82)
+                        .shadow(color: .black.opacity(0.45), radius: player.isPlaying ? 24 : 12, y: 12)
+                        .animation(.spring(response: 0.55, dampingFraction: 0.72), value: player.isPlaying)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.vertical, 16)
+                        .transition(.opacity)
+                }
 
-                Text(player.current?.title ?? "").font(.system(size: 22, weight: .bold)).foregroundStyle(Palette.textPrimary).lineLimit(1)
-                Text(player.current?.artist ?? "").font(.system(size: 19)).foregroundStyle(Palette.textSecondary).lineLimit(1)
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(player.current?.title ?? "").font(.oxi(22, weight: .bold)).foregroundStyle(Palette.textPrimary).lineLimit(1)
+                        Button {
+                            if let track = player.current { vm.openArtist(of: track) }
+                        } label: {
+                            Text(player.current?.artist ?? "").font(.oxi(19)).foregroundStyle(Palette.textSecondary).lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    let liked = vm.isFavorite(player.current)
+                    IconControl(icon: liked ? "heart.fill" : "heart", label: liked ? S.unfavorite : S.favorite, box: 44, size: 22,
+                                tint: liked ? Palette.accent : Palette.textSecondary) {
+                        if let track = player.current { vm.toggleFavorite(track) }
+                    }
+                }
                 Spacer().frame(height: 10)
 
                 Slider(
@@ -114,7 +140,7 @@ struct NowPlaying: View {
                     Spacer()
                     Text("-" + formatTime(duration - position))
                 }
-                .font(.system(size: 12))
+                .font(.oxi(12))
                 .monospacedDigit()
                 .foregroundStyle(Palette.textSecondary)
 
@@ -130,6 +156,17 @@ struct NowPlaying: View {
 
                 HStack {
                     ModeButton(icon: "shuffle", label: S.shuffle, active: player.shuffle) { player.toggleShuffle() }
+                    Spacer()
+                    ModeButton(icon: "quote.bubble", label: S.lyrics, active: showLyrics) {
+                        withAnimation(.easeInOut(duration: 0.2)) { showLyrics.toggle() }
+                        if showLyrics { vm.loadLyrics() }
+                    }
+                    Spacer()
+                    ModeButton(icon: "list.bullet", label: S.upNext, active: false) { showQueue = true }
+                    Spacer()
+                    ModeButton(icon: "moon.zzz", label: S.sleepTimer, active: player.sleepUntil != nil || player.sleepAtEnd) { showSleep = true }
+                    Spacer()
+                    RoutePicker().frame(width: 44, height: 44).accessibilityLabel(S.output)
                     Spacer()
                     ModeButton(icon: player.repeatMode == .one ? "repeat.1" : "repeat", label: S.repeat, active: player.repeatMode != .off) {
                         player.cycleRepeat()
@@ -151,6 +188,31 @@ struct NowPlaying: View {
                 .ignoresSafeArea()
             }
             .offset(y: drag)
+            .onChange(of: vm.currentId) { _, _ in
+                if showLyrics { vm.loadLyrics() }
+            }
+            .sheet(isPresented: $showQueue) { QueueSheet() }
+            .confirmationDialog(S.sleepTimer, isPresented: $showSleep, titleVisibility: .visible) {
+                ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                    Button(S.sleepMinutes(minutes)) {
+                        player.setSleep(minutes: minutes)
+                        vm.toast(S.sleepSet(minutes))
+                    }
+                }
+                Button(S.sleepEnd) {
+                    player.setSleepAtEnd()
+                    vm.toast(S.sleepEndSet)
+                }
+                if player.sleepUntil != nil || player.sleepAtEnd {
+                    Button(S.sleepOff, role: .destructive) {
+                        player.setSleep(minutes: nil)
+                        vm.toast(S.sleepCleared)
+                    }
+                }
+                Button(S.cancel, role: .cancel) {}
+            }
+            // Bu ekran kapak renginde koyu bir zemindedir; açık temada da koyu kalır.
+            .environment(\.colorScheme, .dark)
             // Aşağı çekerek kapatma
             .gesture(
                 DragGesture(minimumDistance: 10)
@@ -176,7 +238,7 @@ private struct ModeButton: View {
     var body: some View {
         Button(action: onClick) {
             Image(systemName: icon)
-                .font(.system(size: 19, weight: .medium))
+                .font(.oxi(19, weight: .medium))
                 .foregroundStyle(active ? Palette.accent : Palette.textSecondary)
                 .frame(width: 44, height: 44)
                 .background(active ? Palette.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -184,5 +246,110 @@ private struct ModeButton: View {
         }
         .buttonStyle(Bounce(scale: 0.9))
         .accessibilityLabel(label)
+    }
+}
+
+// MARK: - Şarkı sözleri
+
+/// Sözler: zaman bilgisi varsa çalan satır vurgulanır ve ortada tutulur; satıra dokununca oraya sarılır.
+private struct LyricsView: View {
+    let lines: [LyricLine]?
+    let position: Double
+    let onSeek: (Double) -> Void
+
+    var body: some View {
+        if let lines {
+            if lines.isEmpty {
+                Text(S.noLyrics).font(.oxi(17)).foregroundStyle(Palette.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                let synced = lines.contains { $0.time != nil }
+                let active = synced ? lines.lastIndex { ($0.time ?? .infinity) <= position + 0.2 } : nil
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
+                                Button {
+                                    if let time = line.time { onSeek(time) }
+                                } label: {
+                                    Text(line.text.isBlank ? "♪" : line.text)
+                                        .font(.oxi(22, weight: .bold))
+                                        .foregroundStyle(!synced || i == active ? Palette.textPrimary : Palette.textTertiary)
+                                        .multilineTextAlignment(.leading)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(line.time == nil)
+                                .id(i)
+                            }
+                        }
+                        .padding(.vertical, 24)
+                    }
+                    .scrollIndicators(.hidden)
+                    .onChange(of: active) { _, now in
+                        guard let now else { return }
+                        withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(now, anchor: .center) }
+                    }
+                }
+            }
+        } else {
+            ProgressView().tint(Palette.textSecondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+// MARK: - Sıra
+
+/// Çalan şarkı ve ardından gelecekler. Satıra dokununca o şarkıya geçilir; "Düzenle" ile sıra değiştirilir, kaydırarak çıkarılır.
+private struct QueueSheet: View {
+    @Environment(AppModel.self) private var vm
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let player = vm.player
+        let next = player.upNext
+        NavigationStack {
+            List {
+                if let current = player.current {
+                    Section {
+                        row(current, playing: true)
+                    }
+                }
+                Section(S.upNext) {
+                    if next.isEmpty {
+                        Text(S.queueEmpty).font(.oxi(15)).foregroundStyle(Palette.textSecondary)
+                    }
+                    ForEach(Array(next.enumerated()), id: \.offset) { i, track in
+                        Button { player.jumpToUpNext(i) } label: { row(track, playing: false) }
+                            .buttonStyle(.plain)
+                    }
+                    .onMove { player.moveUpNext(from: $0, to: $1) }
+                    .onDelete { player.removeUpNext(at: $0) }
+                }
+            }
+            .navigationTitle(S.upNext)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { EditButton() }
+                ToolbarItem(placement: .topBarTrailing) { Button(S.done) { dismiss() } }
+            }
+        }
+        .tint(Palette.accent)
+        .presentationDetents([.medium, .large])
+    }
+
+    private func row(_ track: Track, playing: Bool) -> some View {
+        HStack(spacing: 12) {
+            Artwork(url: vm.api.coverUrl(track.imageId, size: 160), seed: track.title, corner: 6).frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(track.title).font(.oxi(16)).foregroundStyle(playing ? Palette.accent : Palette.textPrimary).lineLimit(1)
+                Text(track.artist).font(.oxi(13)).foregroundStyle(Palette.textSecondary).lineLimit(1)
+            }
+            Spacer()
+            Text(formatTime(track.duration)).font(.oxi(14)).foregroundStyle(Palette.textSecondary).monospacedDigit()
+        }
+        .contentShape(Rectangle())
     }
 }

@@ -36,6 +36,10 @@ BYID = {t["Id"]: t for t in TRACKS}
 PLAYLISTS = {"p1": {"Name": "Sabah Listesi", "items": [("e1", "t00"), ("e2", "t03"), ("e3", "t07"), ("e4", "t08")]},
              "p2": {"Name": "Yol", "items": [("e5", "t05"), ("e6", "t11")]}}
 TOKEN = "mocktoken"
+FAVORITES = {"t03"}
+PLAYED = []  # en son çalınan başta
+LYRICS = ["Sabah olur, yollar açılır", "Bir ses gelir uzaklardan", "", "İstasyonda bekler herkes", "Tren gelir, zaman durur", "Bir ışık yanar pencerede", "Ben hâlâ buradayım"]
+def with_user(t): return dict(t, UserData={"IsFavorite": t["Id"] in FAVORITES, "PlayCount": PLAYED.count(t["Id"])}, NormalizationGain=-6.0 if t["Id"] == "t00" else None)
 LOG = open(os.path.join(HERE, "requests.log"), "a")
 
 class H(BaseHTTPRequestHandler):
@@ -82,7 +86,7 @@ class H(BaseHTTPRequestHandler):
             pl = PLAYLISTS.get(m.group(1))
             if not pl: return self.send(404)
             if self.command == "GET":
-                return self.send(200, {"Items": [dict(BYID[t], PlaylistItemId=e) for e, t in pl["items"]]})
+                return self.send(200, {"Items": [dict(with_user(BYID[t]), PlaylistItemId=e) for e, t in pl["items"]]})
             if self.command == "POST":
                 for t in q.get("ids", [""])[0].split(","):
                     if t in BYID: pl["items"].append((uuid.uuid4().hex, t))
@@ -101,6 +105,20 @@ class H(BaseHTTPRequestHandler):
         m = re.match(r"^/Items/([^/]+)$", p)
         if m and self.command == "DELETE":
             PLAYLISTS.pop(m.group(1), None); return self.send(204, raw=b"")
+        m = re.match(r"^/Sessions/Playing(/Progress|/Stopped)?$", p)
+        if m:
+            d = json.loads(body or b"{}")
+            LOG.write("  bildirim %s %s ticks=%s paused=%s\n" % (m.group(1) or "/Start", d.get("ItemId"), d.get("PositionTicks"), d.get("IsPaused"))); LOG.flush()
+            if m.group(1) == "/Stopped" and d.get("PositionTicks", 0) >= TICKS * 0.9: PLAYED.insert(0, d.get("ItemId"))
+            return self.send(204, raw=b"")
+        m = re.match(r"^/UserFavoriteItems/([^/]+)$", p)
+        if m:
+            (FAVORITES.add if self.command == "POST" else FAVORITES.discard)(m.group(1)); return self.send(200, {"IsFavorite": self.command == "POST"})
+        m = re.match(r"^/Audio/([^/]+)/Lyrics$", p)
+        if m:
+            if m.group(1) not in ("t03", "t00"): return self.send(404)
+            synced = m.group(1) == "t03"
+            return self.send(200, {"Lyrics": [dict({"Text": x}, **({"Start": int(i * 2.5 * 10_000_000)} if synced else {})) for i, x in enumerate(LYRICS)]})
         if p == "/Items":
             kind = q.get("includeItemTypes", [""])[0]
             if kind == "Playlist":
@@ -111,7 +129,13 @@ class H(BaseHTTPRequestHandler):
             if "parentId" in q: items = [t for t in items if t["AlbumId"] == q["parentId"][0]]
             if "searchTerm" in q: items = [t for t in items if q["searchTerm"][0].lower() in (t["Name"] + " " + t["Artists"][0]).lower()]
             if q.get("limit", [""])[0] == "0": return self.send(200, {"Items": [], "TotalRecordCount": len(items)})
-            return self.send(200, {"Items": items, "TotalRecordCount": len(items)})
+            flt = q.get("filters", [""])[0]; by = q.get("sortBy", [""])[0]
+            if flt == "IsFavorite": items = [t for t in items if t["Id"] in FAVORITES]
+            if flt == "IsPlayed": items = [t for t in items if t["Id"] in PLAYED]
+            if by == "PlayCount": items = sorted(items, key=lambda t: -PLAYED.count(t["Id"]))
+            if by == "DatePlayed": items = sorted(items, key=lambda t: PLAYED.index(t["Id"]))
+            if by == "DateCreated": items = list(reversed(TRACKS))
+            return self.send(200, {"Items": [with_user(t) for t in items], "TotalRecordCount": len(items)})
         self.send(404)
     do_GET = do_POST = do_DELETE = do_HEAD = handle_any
 

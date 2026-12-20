@@ -2,7 +2,11 @@ import Foundation
 
 /// Açılabilen bir liste: Jellyfin çalma listesi, albüm ya da tür.
 struct Playlist: Hashable, Identifiable {
-    enum Kind: String { case playlist = "Playlist", album = "Album", genre = "Genre" }
+    /// artist ve genre sunucuda ayrı birer öğe değildir: şarkılardan türetilir. smart: sunucunun sıraladığı hazır listeler.
+    enum Kind: String { case playlist = "Playlist", album = "Album", genre = "Genre", artist = "Artist", smart = "Smart" }
+
+    /// Parçaları kitaplıktaki şarkılardan süzülen, kapağı da onlardan derlenen liste.
+    var isLocal: Bool { kind == .genre || kind == .artist }
 
     var id: String
     var title: String
@@ -24,6 +28,28 @@ struct Track: Hashable, Identifiable {
     var genre = ""
     var albumId = ""
     var entryId = "" // çalma listesindeki satırın kimliği; çıkarmak için gerekir
+    var favorite = false
+    var gain = 0.0 // ses dengeleme (dB); 0 ise bilinmiyor
+
+    /// "A, B" biçiminde birleşik yazılan sanatçıların tek tek adları.
+    var artistNames: [String] { artist.components(separatedBy: ", ").map(\.trimmed).filter { !$0.isEmpty } }
+}
+
+/// Hazır listeler: sunucu sıralar, uygulama yalnızca gösterir.
+enum Smart: String, CaseIterable {
+    case favorites, mostPlayed, recentlyPlayed, recentlyAdded
+
+    var playlist: Playlist { Playlist(id: "smart:\(rawValue)", title: rawValue, trackCount: 0, duration: 0, kind: .smart) }
+
+    init?(_ playlist: Playlist) {
+        guard playlist.kind == .smart, playlist.id.hasPrefix("smart:") else { return nil }
+        self.init(rawValue: String(playlist.id.dropFirst(6)))
+    }
+}
+
+struct LyricLine: Hashable {
+    var time: Double? // saniye; eşzamanlı değilse nil
+    var text: String
 }
 
 /// code: HTTP durum kodu; ağ hatasında 0.
@@ -166,7 +192,8 @@ final class Api {
     /// İndirme adresi. playSessionId her seferinde farklı olmalı: yoksa sunucu önceki kalitedeki çeviriyi yeniden verir.
     func downloadUrl(_ trackId: String, _ quality: Quality) -> URL? {
         if quality.kbps == 0 {
-            return try? url("/Audio/\(trackId)/stream", [("static", "true")])
+            // Dosya olduğu gibi iner; iPhone'un çalamadığı biçimleri (ogg, opus…) sunucu yüksek kalitede mp3'e çevirir.
+            return universalUrl(trackId, kbps: 0, token: false)
         }
         return try? url("/Audio/\(trackId)/stream.mp3", [
             ("static", "false"),
@@ -186,7 +213,12 @@ final class Api {
 
     /// iPhone'un çalabildiği biçimler olduğu gibi gelir; gerisini (ogg, opus, webm…) sunucu mp3'e çevirir.
     /// AVPlayer'a başlık vermek resmî olarak desteklenmediği için belirteç adreste de taşınır.
+    /// Mobil veride ayarlardaki akış kalitesi uygulanır; Wi-Fi'da dosya olduğu gibi gelir.
     func streamUrl(_ trackId: String) -> URL? {
+        universalUrl(trackId, kbps: Net.shared.unmetered ? 0 : prefs.streamQuality.kbps, token: true)
+    }
+
+    private func universalUrl(_ trackId: String, kbps: Int, token: Bool) -> URL? {
         var query = [
             ("userId", prefs.userId),
             ("deviceId", prefs.deviceId),
@@ -194,10 +226,11 @@ final class Api {
             ("transcodingContainer", "mp3"),
             ("transcodingProtocol", "http"),
             ("audioCodec", "mp3"),
-            ("maxStreamingBitrate", "140000000"),
+            ("maxStreamingBitrate", kbps > 0 ? String(kbps * 1000) : "140000000"),
+            ("audioBitRate", String((kbps > 0 ? kbps : 320) * 1000)),
             ("enableRedirection", "false"),
         ]
-        if let token = prefs.token { query.append(("api_key", token)) }
+        if token, let value = prefs.token { query.append(("api_key", value)) }
         return try? url("/Audio/\(trackId)/universal", query)
     }
 
@@ -354,6 +387,11 @@ final class Api {
         switch playlist.kind {
         case .genre:
             return try await allTracks().filter { $0.genre == playlist.title }
+        case .artist:
+            return try await allTracks().filter { $0.artistNames.contains(playlist.title) }
+        case .smart:
+            guard let smart = Smart(playlist) else { return [] }
+            return try await smartTracks(smart)
         case .playlist:
             json = try await get("/Playlists/\(playlist.id)/Items", [("userId", prefs.userId), ("fields", "Genres")])
         case .album:
@@ -367,6 +405,65 @@ final class Api {
             ])
         }
         return json.list("Items").filter { $0.str("Type") == "Audio" }.map(parseTrack)
+    }
+
+    func smartTracks(_ smart: Smart) async throws -> [Track] {
+        var query = [
+            ("userId", prefs.userId),
+            ("includeItemTypes", "Audio"),
+            ("recursive", "true"),
+            ("fields", "Genres"),
+        ]
+        switch smart {
+        case .favorites:
+            query += [("filters", "IsFavorite"), ("sortBy", "SortName")]
+        case .mostPlayed:
+            query += [("filters", "IsPlayed"), ("sortBy", "PlayCount"), ("sortOrder", "Descending"), ("limit", "100")]
+        case .recentlyPlayed:
+            query += [("filters", "IsPlayed"), ("sortBy", "DatePlayed"), ("sortOrder", "Descending"), ("limit", "100")]
+        case .recentlyAdded:
+            query += [("sortBy", "DateCreated"), ("sortOrder", "Descending"), ("limit", "100")]
+        }
+        return try await get("/Items", query).list("Items").map(parseTrack)
+    }
+
+    // MARK: Favoriler, sözler, dinleme bildirimi
+
+    func setFavorite(_ trackId: String, _ on: Bool) async throws {
+        do {
+            try await call("/UserFavoriteItems/\(trackId)", post: on ? [:] : nil, delete: !on, query: [("userId", prefs.userId)])
+        } catch let e as ApiError where e.code == 404 || e.code == 405 {
+            // Eski sunucu sürümlerindeki adres
+            try await call("/Users/\(prefs.userId)/FavoriteItems/\(trackId)", post: on ? [:] : nil, delete: !on)
+        }
+    }
+
+    /// Şarkının sunucudaki sözleri; yoksa boş.
+    func lyrics(_ trackId: String) async throws -> [LyricLine] {
+        do {
+            return try await get("/Audio/\(trackId)/Lyrics").list("Lyrics").compactMap { o in
+                let text = o.str("Text")
+                let start = (o["Start"] as? NSNumber).map { ticks($0.doubleValue) }
+                return text.isBlank && start == nil ? nil : LyricLine(time: start, text: text)
+            }
+        } catch let e as ApiError where e.code == 404 {
+            return []
+        }
+    }
+
+    enum PlaybackEvent: String { case start = "", progress = "/Progress", stopped = "/Stopped" }
+
+    /// Çalınan şarkıyı sunucuya bildirir: çalma sayıları ve "son çalınanlar" buradan beslenir. Hata önemsenmez.
+    func report(_ event: PlaybackEvent, trackId: String, position: Double, paused: Bool) async {
+        guard !offline.isOffline, prefs.token != nil else { return }
+        let body: Json = [
+            "ItemId": trackId,
+            "PositionTicks": Int64(max(0, position) * 10_000_000),
+            "IsPaused": paused,
+            "CanSeek": true,
+            "PlayMethod": "DirectStream",
+        ]
+        _ = try? await call("/Sessions/Playing\(event.rawValue)", post: body)
     }
 
     // MARK: Çalma listesi düzenleme
@@ -435,7 +532,9 @@ final class Api {
             duration: ticks(o.num("RunTimeTicks")),
             genre: (o["Genres"] as? [Any])?.first as? String ?? "",
             albumId: albumId,
-            entryId: o.str("PlaylistItemId")
+            entryId: o.str("PlaylistItemId"),
+            favorite: o.obj("UserData")?.bool("IsFavorite") ?? false,
+            gain: (o["NormalizationGain"] as? NSNumber)?.doubleValue ?? 0
         )
     }
 

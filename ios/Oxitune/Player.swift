@@ -2,11 +2,14 @@ import AVFoundation
 import Foundation
 import MediaPlayer
 import Observation
+import SwiftUI
 
 enum RepeatMode { case off, all, one }
 
 /// Çalar: sıra, karıştırma ve tekrar burada tutulur (ExoPlayer'ın kendi içinde yaptıkları).
 /// Arka planda çalma, kilit ekranı ve kulaklık tuşu denetimleri de buradan yönetilir.
+///
+/// Kesintisiz geçiş için sıradaki parça önceden AVQueuePlayer'a eklenir; parça bitince sistem beklemeden ona geçer.
 @MainActor
 @Observable
 final class Player {
@@ -17,12 +20,22 @@ final class Player {
     private(set) var shuffle = false
     private(set) var repeatMode = RepeatMode.off
     private(set) var artUrl: URL?
+    /// Uyku zamanlayıcısı: bu saatte ya da (sleepAtEnd ise) parça bitince çalma durur.
+    private(set) var sleepUntil: Date?
+    private(set) var sleepAtEnd = false
 
     @ObservationIgnored private let api: Api
-    @ObservationIgnored private let av = AVPlayer()
-    @ObservationIgnored private var queue: [Track] = []
-    @ObservationIgnored private var order: [Int] = [] // çalma sırası: konum → sıradaki parçanın dizini
-    @ObservationIgnored private var pos = 0
+    @ObservationIgnored private let prefs: Prefs
+    @ObservationIgnored private let av = AVQueuePlayer()
+    private var queue: [Track] = []
+    private var order: [Int] = [] // çalma sırası: konum → sıradaki parçanın dizini
+    private var pos = 0
+    @ObservationIgnored private var currentItem: AVPlayerItem?
+    /// Önceden yüklenen sıradaki parça (kesintisiz geçiş için).
+    @ObservationIgnored private var preloaded: (pos: Int, item: AVPlayerItem, url: URL)?
+    @ObservationIgnored private var reported: String? // sunucuya "çalıyor" diye bildirilen parça
+    @ObservationIgnored private var lastReport = 0.0
+    @ObservationIgnored private var lastSaved = 0.0
     @ObservationIgnored private var wantsPlay = false
     @ObservationIgnored private var ended = false
     @ObservationIgnored private var errors = 0
@@ -33,8 +46,9 @@ final class Player {
     @ObservationIgnored private var artwork: (id: String, art: MPMediaItemArtwork)?
     @ObservationIgnored private var recovering = false
 
-    init(api: Api) {
+    init(api: Api, prefs: Prefs) {
         self.api = api
+        self.prefs = prefs
         av.automaticallyWaitsToMinimizeStalling = true
         av.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.tick(time) }
@@ -54,6 +68,80 @@ final class Player {
         wantsPlay = true
         errors = 0
         load(at: 0)
+        saveQueue()
+    }
+
+    // MARK: Sıra düzenleme
+
+    /// Çalanın ardından gelecek parçalar, çalınacakları sırayla.
+    var upNext: [Track] {
+        guard pos + 1 < order.count else { return [] }
+        return order[(pos + 1)...].map { queue[$0] }
+    }
+
+    /// Parçayı çalanın hemen ardına koyar.
+    func playNext(_ track: Track) {
+        guard current != nil else { return play([track], 0) }
+        queue.append(track)
+        order.insert(queue.count - 1, at: min(pos + 1, order.count))
+        queueChanged()
+    }
+
+    func addToQueue(_ track: Track) {
+        guard current != nil else { return play([track], 0) }
+        queue.append(track)
+        order.append(queue.count - 1)
+        queueChanged()
+    }
+
+    func removeUpNext(at offsets: IndexSet) {
+        for offset in offsets.sorted(by: >) where order.indices.contains(pos + 1 + offset) {
+            order.remove(at: pos + 1 + offset)
+        }
+        queueChanged()
+    }
+
+    func moveUpNext(from source: IndexSet, to destination: Int) {
+        guard pos + 1 <= order.count else { return }
+        var rest = Array(order[(pos + 1)...])
+        rest.move(fromOffsets: source, toOffset: destination)
+        order = Array(order[...pos]) + rest
+        queueChanged()
+    }
+
+    /// Sıradaki parçalardan birine atlar.
+    func jumpToUpNext(_ offset: Int) {
+        guard order.indices.contains(pos + 1 + offset) else { return }
+        pos += 1 + offset
+        wantsPlay = true
+        load(at: 0)
+        saveQueue()
+    }
+
+    private func queueChanged() {
+        preloadNext()
+        saveQueue()
+    }
+
+    // MARK: Uyku zamanlayıcısı
+
+    /// minutes nil ise kapatır.
+    func setSleep(minutes: Int?) {
+        sleepAtEnd = false
+        sleepUntil = minutes.map { Date().addingTimeInterval(Double($0) * 60) }
+    }
+
+    func setSleepAtEnd() {
+        sleepUntil = nil
+        sleepAtEnd = true
+    }
+
+    private func sleepNow() {
+        sleepUntil = nil
+        sleepAtEnd = false
+        wantsPlay = false
+        av.pause()
+        sync()
     }
 
     func togglePlay() {
@@ -62,17 +150,20 @@ final class Player {
             wantsPlay = false
             av.pause()
             sync()
+            report(.progress)
+            savePoint()
         } else {
             wantsPlay = true
             if ended {
-                move(toQueueIndex: 0)
+                pos = 0
                 load(at: 0)
-            } else if av.currentItem == nil || av.currentItem?.status == .failed {
+            } else if currentItem == nil || currentItem?.status == .failed {
                 load(at: position)
             } else {
                 activateSession()
                 av.play()
                 sync()
+                report(.progress)
             }
         }
     }
@@ -80,7 +171,7 @@ final class Player {
     /// Son parçada başa döner.
     func next() {
         guard current != nil else { return }
-        if let n = nextPos() { pos = n } else { move(toQueueIndex: 0) }
+        if let n = nextPos() { pos = n } else { pos = 0 }
         wantsPlay = true
         load(at: 0)
     }
@@ -102,15 +193,28 @@ final class Player {
             ended = false
             sync()
         }
+        guard currentItem != nil else {
+            savePoint()
+            return
+        }
         av.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            Task { @MainActor in self?.publishNowPlaying() }
+            Task { @MainActor in
+                self?.publishNowPlaying()
+                self?.report(.progress)
+            }
         }
     }
 
     func toggleShuffle() {
         shuffle.toggle()
         guard !queue.isEmpty else { return }
-        makeOrder(startingAt: order[pos])
+        if shuffle {
+            // Çalan yerinde kalır, ardından gelenler karışır.
+            order = Array(order[...pos]) + order[(pos + 1)...].shuffled()
+        } else {
+            makeOrder(startingAt: order[pos])
+        }
+        queueChanged()
     }
 
     func cycleRepeat() {
@@ -119,14 +223,22 @@ final class Player {
         case .all: repeatMode = .one
         case .one: repeatMode = .off
         }
+        preloadNext()
     }
 
     /// Çalmayı durdurur ve sırayı boşaltır (oturum kapanınca).
     func clear() {
+        reportStopped()
         wantsPlay = false
         av.pause()
         unwatch()
-        av.replaceCurrentItem(with: nil)
+        av.removeAllItems()
+        currentItem = nil
+        preloaded = nil
+        sleepUntil = nil
+        sleepAtEnd = false
+        prefs.resumeQueue = nil
+        prefs.resumePoint = [:]
         queue = []
         order = []
         pos = 0
@@ -151,10 +263,6 @@ final class Player {
         }
     }
 
-    private func move(toQueueIndex index: Int) {
-        pos = order.firstIndex(of: index) ?? 0
-    }
-
     /// "Tekrar: tek" kipinde elle geçişler tekrar kapalıymış gibi davranır.
     private func nextPos() -> Int? {
         if pos + 1 < order.count { return pos + 1 }
@@ -171,21 +279,7 @@ final class Player {
     /// İnmiş parça telefondan, diğerleri sunucudan çalınır.
     private func trackUrl(_ id: String) -> URL? { api.offline.fileUrl(id) ?? api.streamUrl(id) }
 
-    private func load(at seconds: Double) {
-        guard order.indices.contains(pos) else { return }
-        let track = queue[order[pos]]
-        current = track
-        artUrl = api.coverUrl(track.imageId)
-        ended = false
-        position = seconds
-        duration = track.duration
-        unwatch()
-        guard let url = trackUrl(track.id) else {
-            sync()
-            failed()
-            return
-        }
-        itemUrl = url
+    private func makeItem(_ url: URL) -> AVPlayerItem {
         let asset: AVURLAsset
         if url.isFileURL {
             asset = AVURLAsset(url: url)
@@ -193,9 +287,33 @@ final class Player {
             // Akış isteği de Jellyfin kimliğiyle yapılır.
             asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["Authorization": api.authHeader(), "User-Agent": "Oxitune-iOS"]])
         }
-        let item = AVPlayerItem(asset: asset)
+        return AVPlayerItem(asset: asset)
+    }
+
+    private func load(at seconds: Double) {
+        guard order.indices.contains(pos) else { return }
+        let track = queue[order[pos]]
+        if reported != track.id { reportStopped() }
+        current = track
+        artUrl = api.coverUrl(track.imageId)
+        ended = false
+        position = seconds
+        duration = track.duration
+        unwatch()
+        av.removeAllItems()
+        currentItem = nil
+        preloaded = nil
+        guard let url = trackUrl(track.id) else {
+            sync()
+            failed()
+            return
+        }
+        itemUrl = url
+        let item = makeItem(url)
+        currentItem = item
         watch(item)
-        av.replaceCurrentItem(with: item)
+        av.insert(item, after: nil)
+        applyVolume(track)
         if seconds > 0 { av.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)) }
         if wantsPlay {
             activateSession()
@@ -203,13 +321,62 @@ final class Player {
         }
         sync()
         loadArtwork(for: track)
+        preloadNext()
+        if wantsPlay { report(.start) }
+        savePoint()
+    }
+
+    /// Sıradaki parçayı önceden kuyruğa ekler; sıra değişince yeniden çağrılır.
+    private func preloadNext() {
+        if let old = preloaded {
+            av.remove(old.item)
+            preloaded = nil
+        }
+        guard let now = currentItem, repeatMode != .one, let n = nextPos(), n != pos || order.count == 1 else { return }
+        guard let url = trackUrl(queue[order[n]].id) else { return }
+        let item = makeItem(url)
+        guard av.canInsert(item, after: now) else { return }
+        av.insert(item, after: now)
+        preloaded = (n, item, url)
+    }
+
+    /// Önceden yüklenen parça çalmaya başladı: yeniden yüklemeden onu "çalan" yap.
+    private func adopt(_ next: (pos: Int, item: AVPlayerItem, url: URL)) {
+        reportStopped(finished: true)
+        preloaded = nil
+        pos = next.pos
+        let track = queue[order[pos]]
+        current = track
+        artUrl = api.coverUrl(track.imageId)
+        position = 0
+        duration = track.duration
+        itemUrl = next.url
+        unwatch()
+        currentItem = next.item
+        watch(next.item)
+        applyVolume(track)
+        sync()
+        loadArtwork(for: track)
+        preloadNext()
+        if wantsPlay { report(.start) }
+        savePoint()
+    }
+
+    /// Ses dengeleme: sunucunun ölçtüğü kazanca göre sesi kısar (yükseltme yapılmaz, bozulmasın diye).
+    private func applyVolume(_ track: Track) {
+        let gain = prefs.normalize ? min(track.gain, 0) : 0
+        av.volume = Float(pow(10, max(gain, -24) / 20))
+    }
+
+    func refreshVolume() {
+        if let current { applyVolume(current) }
     }
 
     private func watch(_ item: AVPlayerItem) {
-        statusWatch = item.observe(\.status) { [weak self] item, _ in
+        statusWatch = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             guard item.status == .failed else { return }
             Task { @MainActor in
-                guard let self, self.av.currentItem === item else { return }
+                guard let self, self.currentItem === item else { return }
                 self.failed()
             }
         }
@@ -236,31 +403,120 @@ final class Player {
 
     private func tick(_ time: CMTime) {
         guard current != nil, !ended else { return }
+        // Geçiş anında sistem hâlâ biten parçanın süresini verebilir; yalnızca "çalan" parçanınki alınır.
+        guard av.currentItem === currentItem else { return }
         if av.timeControlStatus == .playing {
             errors = 0
             let seconds = time.seconds
             if seconds.isFinite { position = max(0, seconds) }
         }
-        if let length = av.currentItem?.duration.seconds, length.isFinite, length > 0, abs(length - duration) > 0.5 {
+        if let length = currentItem?.duration.seconds, length.isFinite, length > 0, abs(length - duration) > 0.5 {
             duration = length
             publishNowPlaying()
         }
+        if let until = sleepUntil, Date() >= until { sleepNow() }
+        let now = ProcessInfo.processInfo.systemUptime
+        if isPlaying, now - lastReport > 10 { report(.progress) }
+        if isPlaying, now - lastSaved > 5 { savePoint() }
     }
 
     /// Parça bitti: tekrar kipine göre sürdür.
     private func finished() {
+        if sleepAtEnd {
+            sleepNow()
+        }
         if repeatMode == .one {
-            av.seek(to: .zero)
-            position = 0
-            if wantsPlay { av.play() }
-            publishNowPlaying()
+            reportStopped(finished: true)
+            load(at: 0)
+        } else if let next = preloaded, av.items().contains(where: { $0 === next.item }) {
+            adopt(next)
         } else if let n = nextPos() {
+            reportStopped(finished: true)
             pos = n
             load(at: 0)
         } else {
+            reportStopped(finished: true)
             ended = true
             sync()
+            savePoint()
         }
+    }
+
+    // MARK: Dinleme bildirimi
+
+    private func report(_ event: Api.PlaybackEvent) {
+        guard let track = current else { return }
+        if event == .start { reported = track.id }
+        guard reported == track.id else { return }
+        lastReport = ProcessInfo.processInfo.systemUptime
+        let (api, id, at, paused) = (api, track.id, position, !isPlaying)
+        Task { await api.report(event, trackId: id, position: at, paused: paused) }
+    }
+
+    /// finished: parça sonuna kadar çalındı (sunucu "dinlendi" saysın diye konum sona çekilir).
+    private func reportStopped(finished: Bool = false) {
+        guard let id = reported else { return }
+        reported = nil
+        let (api, at) = (api, finished ? max(duration, position) : position)
+        Task { await api.report(.stopped, trackId: id, position: at, paused: true) }
+    }
+
+    // MARK: Kaldığı yerden devam
+
+    private static let resumeLimit = 600
+
+    /// Sırayı (çalınacağı düzende) saklar. Çok uzun sıralarda çalanın çevresi tutulur.
+    private func saveQueue() {
+        guard !order.isEmpty else { return }
+        let from = max(0, pos - 50)
+        let to = min(order.count, from + Self.resumeLimit)
+        let list = order[from..<to].map { queue[$0] }
+        let json: Json = [
+            "shuffle": shuffle,
+            "repeat": repeatMode == .off ? 0 : (repeatMode == .all ? 1 : 2),
+            "offset": from,
+            "tracks": list.map { t -> Json in
+                ["id": t.id, "title": t.title, "artist": t.artist, "album": t.album, "albumId": t.albumId,
+                 "imageId": t.imageId, "genre": t.genre, "duration": t.duration, "gain": t.gain]
+            },
+        ]
+        prefs.resumeQueue = try? JSONSerialization.data(withJSONObject: json)
+        savePoint()
+    }
+
+    private func savePoint() {
+        lastSaved = ProcessInfo.processInfo.systemUptime
+        guard current != nil else { return }
+        prefs.resumePoint = ["pos": Double(pos), "position": ended ? 0 : position]
+    }
+
+    /// Uygulama açılınca son sırayı ve konumu geri getirir; çalmaya kendiliğinden başlamaz.
+    func restore() {
+        guard current == nil, let data = prefs.resumeQueue,
+              let json = try? JSONSerialization.jsonObject(with: data) as? Json else { return }
+        let list = json.list("tracks").map { o in
+            Track(id: o.str("id"), title: o.str("title"), artist: o.str("artist"), album: o.str("album"),
+                  imageId: o.str("imageId"), duration: o.num("duration"), genre: o.str("genre"), albumId: o.str("albumId"),
+                  gain: o.num("gain"))
+        }
+        let point = prefs.resumePoint
+        let index = Int(point["pos"] ?? 0) - json.int("offset")
+        guard !list.isEmpty, list.indices.contains(index) else { return }
+        queue = list
+        order = Array(list.indices)
+        pos = index
+        shuffle = json.bool("shuffle")
+        repeatMode = [RepeatMode.off, .all, .one][min(max(json.int("repeat"), 0), 2)]
+        let track = list[index]
+        current = track
+        artUrl = api.coverUrl(track.imageId)
+        duration = track.duration
+        position = min(max(point["position"] ?? 0, 0), max(track.duration - 1, 0))
+        wantsPlay = false
+        ended = false
+        sync()
+        loadArtwork(for: track)
+        saveQueue() // sıra kırpılmış olabilir; konumlar yeni sıraya göre yazılsın
     }
 
     /// Adres değiştiyse (evden çıkınca, parça inince ya da indirme silinince) yenisiyle aynı yerden sürdürür.

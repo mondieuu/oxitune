@@ -35,7 +35,7 @@ private struct ToastView: View {
         ZStack {
             if let text {
                 Text(text)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.oxi(15, weight: .medium))
                     .foregroundStyle(Palette.textPrimary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 18)
@@ -44,7 +44,10 @@ private struct ToastView: View {
                     .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
                     .padding(.horizontal, 24)
                     .padding(.bottom, vm.hasTrack && !vm.nowOpen ? 92 : 24)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .padding(.top, 8)
+                    // Çalar ekranı açıkken altta düğmeler var; bildirim üstte görünür.
+                    .frame(maxHeight: .infinity, alignment: vm.nowOpen ? .top : .bottom)
+                    .transition(.opacity)
                     .id(text)
             }
         }
@@ -101,7 +104,7 @@ private struct LoginScreen: View {
                 Spacer().frame(height: 20)
                 Text("Oxitune").largeTitle()
                 Spacer().frame(height: 4)
-                Text(S.slogan).font(.system(size: 17)).foregroundStyle(Palette.textSecondary)
+                Text(S.slogan).font(.oxi(17)).foregroundStyle(Palette.textSecondary)
                 Spacer().frame(height: 32)
 
                 VStack(spacing: 0) {
@@ -129,7 +132,7 @@ private struct LoginScreen: View {
                 .offset(x: shake)
 
                 Text(vm.loginError ?? " ")
-                    .font(.system(size: 14))
+                    .font(.oxi(14))
                     .foregroundStyle(Palette.accent)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity, minHeight: 20)
@@ -141,7 +144,7 @@ private struct LoginScreen: View {
                         if vm.loginBusy {
                             ProgressView().tint(.white)
                         } else {
-                            Text(S.signIn).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                            Text(S.signIn).font(.oxi(17, weight: .semibold)).foregroundStyle(.white)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -156,7 +159,7 @@ private struct LoginScreen: View {
                     withAnimation(.easeInOut(duration: 0.25)) { showServer.toggle() }
                 } label: {
                     Text(showServer ? S.hideServer : S.serverAddress)
-                        .font(.system(size: 13))
+                        .font(.oxi(13))
                         .foregroundStyle(Palette.textTertiary)
                         .padding(8)
                 }
@@ -195,7 +198,7 @@ private struct LoginScreen: View {
 
 private extension View {
     func loginFieldStyle() -> some View {
-        font(.system(size: 17))
+        font(.oxi(17))
             .foregroundStyle(Palette.textPrimary)
             .tint(Palette.accent)
             .padding(.horizontal, 16)
@@ -299,19 +302,46 @@ private struct TrackMenu: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.textPrimary).lineLimit(1)
-                    Text(track.artist).font(.system(size: 14)).foregroundStyle(Palette.textSecondary).lineLimit(1)
+                    Text(track.title).font(.oxi(17, weight: .semibold)).foregroundStyle(Palette.textPrimary).lineLimit(1)
+                    Text(track.artist).font(.oxi(14)).foregroundStyle(Palette.textSecondary).lineLimit(1)
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 12)
+                MenuRow(text: S.playNext, color: Palette.textPrimary, icon: "text.insert") {
+                    vm.playNext(track)
+                    onDismiss()
+                }
+                MenuRow(text: S.addToQueue, color: Palette.textPrimary, icon: "text.append") {
+                    vm.addToQueue(track)
+                    onDismiss()
+                }
+                MenuRow(text: vm.isFavorite(track) ? S.unfavorite : S.favorite, color: Palette.textPrimary,
+                        icon: vm.isFavorite(track) ? "heart.slash" : "heart") {
+                    vm.toggleFavorite(track)
+                    onDismiss()
+                }
+                // Bir listeyle birlikte inmiş şarkı o listeyle birlikte kaldırılır; burada yalnızca tek indirilenler yönetilir.
+                if vm.offline.isSingle(track.id) || !vm.offline.done.contains(track.id) {
+                    MenuRow(text: vm.offline.isSingle(track.id) ? S.removeSongDownload : S.downloadSong, color: Palette.textPrimary,
+                            icon: vm.offline.isSingle(track.id) ? "trash" : "arrow.down.circle") {
+                        vm.toggleSongDownload(track)
+                        onDismiss()
+                    }
+                }
+                if vm.header?.kind != .artist || vm.openId == nil {
+                    MenuRow(text: S.goToArtist, color: Palette.textPrimary, icon: "person") {
+                        onDismiss()
+                        vm.openArtist(of: track)
+                    }
+                }
                 if let open {
-                    MenuRow(text: S.removeFromThis, color: Palette.accent) {
+                    MenuRow(text: S.removeFromThis, color: Palette.accent, icon: "minus.circle") {
                         vm.removeFromPlaylist(open, track)
                         onDismiss()
                     }
                 }
                 Text(S.addToPlaylist)
-                    .font(.system(size: 13))
+                    .font(.oxi(13))
                     .foregroundStyle(Palette.textSecondary)
                     .padding(.leading, 20)
                     .padding(.top, 12)
@@ -334,14 +364,20 @@ private struct TrackMenu: View {
 struct MenuRow: View {
     let text: String
     let color: Color
+    var icon: String?
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(text)
-                .font(.system(size: 17))
-                .foregroundStyle(color)
-                .lineLimit(1)
+            HStack(spacing: 14) {
+                if let icon {
+                    Image(systemName: icon).font(.oxi(17)).foregroundStyle(color).frame(width: 24)
+                }
+                Text(text)
+                    .font(.oxi(17))
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+            }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)

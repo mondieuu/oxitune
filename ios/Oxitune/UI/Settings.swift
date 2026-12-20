@@ -17,6 +17,19 @@ struct SettingsScreen: View {
                         SettingsRow(title: S.languageName(language), divider: i > 0, checked: S.language == language) { vm.chooseLanguage(language) }
                     }
                 }
+                SettingsGroup(title: S.appearance) {
+                    ForEach(Array(Theme.allCases.enumerated()), id: \.offset) { i, theme in
+                        SettingsRow(title: S.themeName(theme), divider: i > 0, checked: vm.theme == theme) { vm.chooseTheme(theme) }
+                    }
+                }
+                SettingsGroup(title: S.playback) {
+                    SettingsRow(title: S.normalize, checked: vm.normalize) { vm.chooseNormalize(!vm.normalize) }
+                }
+                SettingsGroup(title: S.streamQuality) {
+                    ForEach(Array(Quality.allCases.reversed().enumerated()), id: \.offset) { i, quality in
+                        SettingsRow(title: S.quality(quality), divider: i > 0, checked: vm.streamQuality == quality) { vm.chooseStreamQuality(quality) }
+                    }
+                }
                 SettingsGroup(title: S.library) {
                     SettingsRow(title: S.uploadSong, color: vm.offline.isOffline ? Palette.textSecondary : Palette.accent) { vm.openUpload() }
                 }
@@ -39,12 +52,23 @@ struct SettingsScreen: View {
                 }
                 SettingsGroup(title: S.about) {
                     SettingsRow(title: S.version, value: Build.version)
+                    SettingsRow(title: vm.checkingUpdate ? S.checking : S.checkUpdates, divider: true, color: Palette.accent) { vm.checkForUpdate() }
                 }
             }
             .padding(.horizontal, 20)
             .padding(.bottom, bottomPad)
         }
         .background(Palette.bg.ignoresSafeArea())
+        .alert(item: Bindable(vm).updateNotice) { notice in
+            if let url = notice.url {
+                return Alert(
+                    title: Text(notice.title), message: Text(notice.text),
+                    primaryButton: .default(Text(S.openGitHub)) { UIApplication.shared.open(url) },
+                    secondaryButton: .cancel(Text(S.ok))
+                )
+            }
+            return Alert(title: Text(notice.title), message: Text(notice.text), dismissButton: .default(Text(S.ok)))
+        }
         .alert(S.removeAllDownloads, isPresented: $confirmRemove) {
             Button(S.cancel, role: .cancel) {}
             Button(S.remove, role: .destructive) { vm.removeAllDownloads() }
@@ -59,7 +83,7 @@ private struct SettingsGroup<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        Text(title).font(.system(size: 13)).foregroundStyle(Palette.textSecondary)
+        Text(title).font(.oxi(13)).foregroundStyle(Palette.textSecondary)
             .padding(.leading, 16)
             .padding(.top, 26)
             .padding(.bottom, 8)
@@ -79,12 +103,12 @@ private struct SettingsRow: View {
 
     private var row: some View {
         HStack(spacing: 16) {
-            Text(title).font(.system(size: 17)).foregroundStyle(color).lineLimit(1).layoutPriority(1)
-            Text(value ?? "").font(.system(size: 15)).foregroundStyle(Palette.textSecondary).lineLimit(1)
+            Text(title).font(.oxi(17)).foregroundStyle(color).lineLimit(1).layoutPriority(1)
+            Text(value ?? "").font(.oxi(15)).foregroundStyle(Palette.textSecondary).lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             if checked {
-                Image(systemName: "checkmark").font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.accent)
+                Image(systemName: "checkmark").font(.oxi(17, weight: .semibold)).foregroundStyle(Palette.accent)
             }
         }
         .padding(.horizontal, 16)

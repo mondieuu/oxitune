@@ -9,7 +9,7 @@ struct AddSongsScreen: View {
     @State private var query = ""
 
     private func shownTitle(_ playlist: Playlist) -> String {
-        playlist.kind == .genre ? S.genre(playlist.title) : playlist.title
+        S.title(playlist)
     }
 
     private func leave() {
@@ -28,12 +28,12 @@ struct AddSongsScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(S.addSongs).font(.system(size: 20, weight: .bold)).foregroundStyle(Palette.textPrimary)
-                        Text(vm.header?.title ?? "").font(.system(size: 13)).foregroundStyle(Palette.textSecondary).lineLimit(1)
+                        Text(S.addSongs).font(.oxi(20, weight: .bold)).foregroundStyle(Palette.textPrimary)
+                        Text(vm.header?.title ?? "").font(.oxi(13)).foregroundStyle(Palette.textSecondary).lineLimit(1)
                     }
                     Spacer()
                     Button { vm.adderOpen = false } label: {
-                        Text(S.done).font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.accent)
+                        Text(S.done).font(.oxi(17, weight: .semibold)).foregroundStyle(Palette.accent)
                             .padding(.leading, 16)
                             .padding(.vertical, 8)
                     }
@@ -82,10 +82,10 @@ struct AddSongsScreen: View {
                                         if vm.adding.contains(track.id) {
                                             ProgressView().controlSize(.small).tint(Palette.textSecondary)
                                         } else if inList.contains(track.id) {
-                                            Image(systemName: "checkmark").font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.textSecondary)
+                                            Image(systemName: "checkmark").font(.oxi(17, weight: .semibold)).foregroundStyle(Palette.textSecondary)
                                                 .accessibilityLabel(S.inPlaylist)
                                         } else {
-                                            Image(systemName: "plus").font(.system(size: 20, weight: .medium)).foregroundStyle(Palette.accent)
+                                            Image(systemName: "plus").font(.oxi(20, weight: .medium)).foregroundStyle(Palette.accent)
                                                 .accessibilityLabel(S.addToPlaylist)
                                         }
                                     }
@@ -132,8 +132,8 @@ private struct GroupRow: View {
                 }
                 .frame(width: 56, height: 56)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 17)).foregroundStyle(Palette.textPrimary).lineLimit(1)
-                    Text(S.songs(group.trackCount)).font(.system(size: 13)).foregroundStyle(Palette.textSecondary)
+                    Text(title).font(.oxi(17)).foregroundStyle(Palette.textPrimary).lineLimit(1)
+                    Text(S.songs(group.trackCount)).font(.oxi(13)).foregroundStyle(Palette.textSecondary)
                 }
                 Spacer()
             }

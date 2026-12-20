@@ -44,6 +44,7 @@ private struct HomeTab: View {
                 } else {
                     switch tab {
                     case .albums: grid(vm.albums) { vm.api.coverUrl($0.id) }
+                    case .artists: grid(vm.artists) { _ in nil }
                     case .genres: grid(vm.genres) { _ in nil }
                     case .songs: songs
                     case .playlists: playlists
@@ -54,6 +55,7 @@ private struct HomeTab: View {
             .padding(.bottom, bottomPad)
         }
         .scrollDismissesKeyboard(.immediately)
+        .refreshable { await vm.refreshNow() }
     }
 
     private func header(searching: Bool) -> some View {
@@ -63,7 +65,7 @@ private struct HomeTab: View {
                 Spacer()
                 Button { vm.settingsOpen = true } label: {
                     Image(systemName: "gearshape.fill")
-                        .font(.system(size: 17))
+                        .font(.oxi(17))
                         .foregroundStyle(Palette.accent)
                         .frame(width: 34, height: 34)
                         .background(Palette.elevated2, in: Circle())
@@ -75,7 +77,7 @@ private struct HomeTab: View {
             .padding(.top, 36)
             .padding(.bottom, 10)
             if vm.offline.isOffline {
-                Text(S.offlineBanner).font(.system(size: 13, weight: .medium)).foregroundStyle(Palette.accent).padding(.bottom, 10)
+                Text(S.offlineBanner).font(.oxi(13, weight: .medium)).foregroundStyle(Palette.accent).padding(.bottom, 10)
             }
             SearchField(value: selected ? vm.query : "") { vm.onQueryChange($0) }
             Spacer().frame(height: 14)
@@ -124,7 +126,7 @@ private struct HomeTab: View {
                 }
             }
             Spacer().frame(height: 12)
-            Text(S.songs(vm.songs.count)).font(.system(size: 13)).foregroundStyle(Palette.textSecondary)
+            Text(S.songs(vm.songs.count)).font(.oxi(13)).foregroundStyle(Palette.textSecondary)
         }
         .padding(.bottom, 10)
         rows(vm.songs)
@@ -141,19 +143,36 @@ private struct HomeTab: View {
         }
     }
 
+    private static func symbol(_ list: Playlist) -> String {
+        switch Smart(list) {
+        case .favorites: return "heart.fill"
+        case .mostPlayed: return "chart.bar.fill"
+        case .recentlyPlayed: return "clock.fill"
+        case .recentlyAdded: return "sparkles"
+        case nil: return "music.note"
+        }
+    }
+
     @ViewBuilder private var playlists: some View {
         LazyVGrid(columns: columns, spacing: 0) {
             if !vm.offline.isOffline { NewPlaylistCard(onClick: onCreate) }
             ForEach(vm.playlists) { playlist in
                 PlaylistCard(playlist: playlist, coverUrl: vm.api.coverUrl(playlist)) { vm.openPlaylist(playlist) }
             }
+            // Tek tek indirilen şarkılar (çevrimdışıyken zaten listelerin arasında gelir)
+            if !vm.offline.isOffline, let singles = vm.offline.saved(Offline.singlesId) {
+                PlaylistCard(playlist: singles.list, coverUrl: nil, symbol: "arrow.down.circle.fill") { vm.openPlaylist(singles.list) }
+            }
+            ForEach(vm.smartLists) { list in
+                PlaylistCard(playlist: list, coverUrl: nil, symbol: Self.symbol(list)) { vm.openPlaylist(list) }
+            }
         }
-        if vm.playlists.isEmpty && vm.homeLoaded {
+        if vm.playlists.isEmpty && vm.homeLoaded && (vm.homeError != nil || vm.offline.isOffline) {
             VStack(spacing: 0) {
                 EmptyText(vm.homeError ?? (vm.offline.isOffline ? S.offlineEmpty : S.noPlaylists))
                 if vm.homeError != nil {
                     Button { vm.loadHome() } label: {
-                        Text(S.retry).font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.accent).padding(12)
+                        Text(S.retry).font(.oxi(17, weight: .semibold)).foregroundStyle(Palette.accent).padding(12)
                     }
                     .buttonStyle(Bounce())
                 }
@@ -167,23 +186,24 @@ private struct PlaylistCard: View {
     @Environment(AppModel.self) private var vm
     let playlist: Playlist
     let coverUrl: URL?
+    var symbol = "music.note"
     let onClick: () -> Void
 
     var body: some View {
         Button(action: onClick) {
             VStack(alignment: .leading, spacing: 0) {
-                if playlist.kind == .genre {
+                if playlist.isLocal {
                     GenreArtwork(urls: playlist.covers.map { vm.api.coverUrl($0, size: 300) }, seed: playlist.title)
                 } else {
-                    Artwork(url: coverUrl, seed: playlist.title)
+                    Artwork(url: coverUrl, seed: playlist.title, symbol: symbol)
                 }
                 Spacer().frame(height: 8)
-                Text(playlist.kind == .genre ? S.genre(playlist.title) : playlist.title)
-                    .font(.system(size: 15, weight: .medium))
+                Text(S.title(playlist))
+                    .font(.oxi(15, weight: .medium))
                     .foregroundStyle(Palette.textPrimary)
                     .lineLimit(1)
-                Text(playlist.artist.ifBlank(S.songs(playlist.trackCount)))
-                    .font(.system(size: 13))
+                Text(playlist.kind == .smart ? " " : playlist.artist.ifBlank(S.songs(playlist.trackCount)))
+                    .font(.oxi(13))
                     .foregroundStyle(Palette.textSecondary)
                     .lineLimit(1)
             }
@@ -203,11 +223,11 @@ private struct NewPlaylistCard: View {
             VStack(alignment: .leading, spacing: 0) {
                 Palette.elevated
                     .aspectRatio(1, contentMode: .fit)
-                    .overlay { Image(systemName: "plus").font(.system(size: 40, weight: .medium)).foregroundStyle(Palette.accent) }
+                    .overlay { Image(systemName: "plus").font(.oxi(40, weight: .medium)).foregroundStyle(Palette.accent) }
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 Spacer().frame(height: 8)
-                Text(S.newList).font(.system(size: 15, weight: .medium)).foregroundStyle(Palette.accent)
-                Text(" ").font(.system(size: 13))
+                Text(S.newList).font(.oxi(15, weight: .medium)).foregroundStyle(Palette.accent)
+                Text(" ").font(.oxi(13))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, 22)
@@ -237,7 +257,7 @@ struct DetailScreen: View {
     var body: some View {
         let header = vm.header
         let tracks = vm.tracks
-        let isPlaylist = header?.kind == .playlist
+        let isPlaylist = header?.kind == .playlist && header?.id != Offline.singlesId
         // Ekranda görünen ve çalınan: sıralanmış, aramayla süzülmüş parçalar
         let shown = tracks?.sortedFor(vm.sort).filter { $0.matches(query) }
 
@@ -246,7 +266,7 @@ struct DetailScreen: View {
                 HStack(spacing: 0) {
                     BackButton(title: S.tab(vm.tab)) { vm.closePlaylist() }.offset(x: -4)
                     Spacer()
-                    if let header, let tracks { DownloadButton(list: header, tracks: tracks) }
+                    if let header, let tracks, header.kind != .smart { DownloadButton(list: header, tracks: tracks) }
                     if header?.kind != .album, tracks?.isEmpty == false {
                         NavIcon(icon: "magnifyingglass", label: S.search) {
                             if searching { stopSearch() } else { searching = true }
@@ -296,7 +316,7 @@ struct DetailScreen: View {
 
                 if isPlaylist && tracks != nil && !searching && !vm.offline.isOffline {
                     Button { confirmDelete = true } label: {
-                        Text(S.deletePlaylist).font(.system(size: 15)).foregroundStyle(Palette.accent)
+                        Text(S.deletePlaylist).font(.oxi(15)).foregroundStyle(Palette.accent)
                             .frame(maxWidth: .infinity)
                             .padding(14)
                             .contentShape(Rectangle())
@@ -333,8 +353,10 @@ struct DetailScreen: View {
     private func hero(_ header: Playlist, tracks: [Track]?, shown: [Track]?, isPlaylist: Bool) -> some View {
         VStack(spacing: 0) {
             Group {
-                if header.kind == .genre {
+                if header.isLocal {
                     GenreArtwork(urls: header.covers.map { vm.api.coverUrl($0, size: 300) }, seed: header.title, corner: 12)
+                } else if header.kind == .smart || header.id == Offline.singlesId {
+                    Artwork(url: nil, seed: header.title, corner: 12)
                 } else {
                     Artwork(url: vm.api.coverUrl(header), seed: header.title, corner: 12)
                 }
@@ -346,13 +368,13 @@ struct DetailScreen: View {
                 HStack(spacing: 0) {
                     // Kalem kadar boşluk solda da dursun ki ad ortada kalsın.
                     if canRename { Spacer().frame(width: 26) }
-                    Text(header.kind == .genre ? S.genre(header.title) : header.title)
-                        .font(.system(size: 22, weight: .bold))
+                    Text(S.title(header))
+                        .font(.oxi(22, weight: .bold))
                         .foregroundStyle(Palette.textPrimary)
                         .multilineTextAlignment(.center)
                     if canRename {
                         Spacer().frame(width: 8)
-                        Image(systemName: "pencil").font(.system(size: 16, weight: .semibold)).foregroundStyle(Palette.accent)
+                        Image(systemName: "pencil").font(.oxi(16, weight: .semibold)).foregroundStyle(Palette.accent)
                             .frame(width: 18)
                             .accessibilityLabel(S.rename)
                     }
@@ -361,12 +383,12 @@ struct DetailScreen: View {
             .buttonStyle(Bounce())
             .disabled(!canRename)
             if !header.artist.isBlank {
-                Text(header.artist).font(.system(size: 17)).foregroundStyle(Palette.accent).multilineTextAlignment(.center)
+                Text(header.artist).font(.oxi(17)).foregroundStyle(Palette.accent).multilineTextAlignment(.center)
             }
             Spacer().frame(height: 2)
             let count = tracks?.count ?? header.trackCount
             let minutes = Int((header.duration / 60).rounded())
-            Text("\(S.songs(count)) · \(S.length(minutes))").font(.system(size: 15)).foregroundStyle(Palette.textSecondary)
+            Text("\(S.songs(count)) · \(S.length(minutes))").font(.oxi(15)).foregroundStyle(Palette.textSecondary)
             DownloadStatus(listId: header.id)
             Spacer().frame(height: 18)
             let enabled = shown?.isEmpty == false
@@ -397,16 +419,16 @@ private struct SortSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text(S.sortTitle).font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.textPrimary)
+                Text(S.sortTitle).font(.oxi(17, weight: .semibold)).foregroundStyle(Palette.textPrimary)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 8)
                 ForEach(Sort.allCases, id: \.self) { sort in
                     Button { onSelect(sort) } label: {
                         HStack {
-                            Text(S.sort(sort)).font(.system(size: 17)).foregroundStyle(sort == selected ? Palette.accent : Palette.textPrimary)
+                            Text(S.sort(sort)).font(.oxi(17)).foregroundStyle(sort == selected ? Palette.accent : Palette.textPrimary)
                             Spacer()
                             if sort == selected {
-                                Image(systemName: "checkmark").font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.accent)
+                                Image(systemName: "checkmark").font(.oxi(17, weight: .semibold)).foregroundStyle(Palette.accent)
                             }
                         }
                         .padding(.horizontal, 20)

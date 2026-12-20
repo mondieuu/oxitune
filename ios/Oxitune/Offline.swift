@@ -94,6 +94,24 @@ final class Offline {
 
     func saved(_ id: String?) -> SavedList? { lists.first { $0.list.id == id } }
 
+    /// Tek tek indirilen şarkıların tutulduğu yerel liste.
+    nonisolated static let singlesId = "local:songs"
+
+    func isSingle(_ trackId: String) -> Bool { saved(Self.singlesId)?.trackIds.contains(trackId) == true }
+
+    /// Şarkıyı tek başına indirir ya da (zaten öyle indirilmişse) kaldırır.
+    func toggleSingle(_ track: Track, _ quality: Quality) {
+        let old = saved(Self.singlesId)
+        var content = (old?.trackIds ?? []).compactMap { tracks[$0] }
+        if let i = content.firstIndex(where: { $0.id == track.id }) { content.remove(at: i) } else { content.append(track) }
+        if content.isEmpty {
+            remove(Self.singlesId)
+        } else {
+            let list = Playlist(id: Self.singlesId, title: "Songs", trackCount: content.count, duration: 0, kind: .playlist)
+            save(list, content, old?.quality ?? quality)
+        }
+    }
+
     func fileUrl(_ trackId: String) -> URL? {
         guard done.contains(trackId), let name = files[trackId] else { return nil }
         return audioDir.appendingPathComponent(name)
@@ -160,6 +178,7 @@ final class Offline {
         for t in content {
             var plain = t
             plain.entryId = ""
+            plain.favorite = false
             tracks[t.id] = plain
         }
         lists = lists.filter { $0.list.id != list.id } + [entry]
@@ -245,7 +264,7 @@ final class Offline {
     }
 
     private func fetchListCovers() {
-        let ids = lists.filter { $0.list.kind != .genre }.map(\.list.id)
+        let ids = lists.filter { !$0.list.isLocal && $0.list.kind != .smart && $0.list.id != Self.singlesId }.map(\.list.id)
         Task { for id in ids { await fetchCover(id) } }
     }
 
@@ -345,7 +364,7 @@ final class Offline {
         let json: Json = [
             "tracks": tracks.values.map { t -> Json in
                 ["id": t.id, "title": t.title, "artist": t.artist, "album": t.album,
-                 "albumId": t.albumId, "imageId": t.imageId, "genre": t.genre, "duration": t.duration]
+                 "albumId": t.albumId, "imageId": t.imageId, "genre": t.genre, "duration": t.duration, "gain": t.gain]
             },
             "lists": lists.map { s -> Json in
                 ["id": s.list.id, "title": s.list.title, "kind": s.list.kind.rawValue,
@@ -371,7 +390,8 @@ final class Offline {
         for o in json.list("tracks") {
             let track = Track(
                 id: o.str("id"), title: o.str("title"), artist: o.str("artist"), album: o.str("album"),
-                imageId: o.str("imageId"), duration: o.num("duration"), genre: o.str("genre"), albumId: o.str("albumId")
+                imageId: o.str("imageId"), duration: o.num("duration"), genre: o.str("genre"), albumId: o.str("albumId"),
+                gain: o.num("gain")
             )
             tracks[track.id] = track
         }

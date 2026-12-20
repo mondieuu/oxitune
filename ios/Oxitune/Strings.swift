@@ -80,7 +80,54 @@ enum S {
     static var `repeat`: String { t("Tekrarla", "Repeat") }
     static var options: String { t("Seçenekler", "Options") }
 
+    static var playNext: String { t("Sıradaki çal", "Play next") }
+    static var addToQueue: String { t("Sıraya ekle", "Add to queue") }
+    static var willPlayNext: String { t("Sıradaki olarak eklendi", "Will play next") }
+    static var addedToQueue: String { t("Sıraya eklendi", "Added to queue") }
+    static var upNext: String { t("Sırada", "Up Next") }
+    static var queueEmpty: String { t("Sırada başka şarkı yok.", "Nothing else in the queue.") }
+    static var edit: String { t("Düzenle", "Edit") }
+    static var favorite: String { t("Favorilere ekle", "Add to favorites") }
+    static var unfavorite: String { t("Favorilerden çıkar", "Remove from favorites") }
+    static var favoriteAdded: String { t("Favorilere eklendi", "Added to favorites") }
+    static var favoriteRemoved: String { t("Favorilerden çıkarıldı", "Removed from favorites") }
+    static var downloadSong: String { t("Şarkıyı indir", "Download song") }
+    static var removeSongDownload: String { t("İndirmeyi kaldır", "Remove download") }
+    static var songDownloading: String { t("İndirilenlere eklendi", "Added to downloads") }
+    static var songDownloadRemoved: String { t("İndirme kaldırıldı", "Download removed") }
+    static var goToArtist: String { t("Sanatçıya git", "Go to artist") }
+    static var lyrics: String { t("Şarkı sözleri", "Lyrics") }
+    static var noLyrics: String { t("Bu şarkının sözleri sunucuda yok.", "The server has no lyrics for this song.") }
+    static var sleepTimer: String { t("Uyku zamanlayıcısı", "Sleep timer") }
+    static var sleepOff: String { t("Kapat", "Turn off") }
+    static var sleepEnd: String { t("Şarkı bitince", "When this song ends") }
+    static func sleepMinutes(_ m: Int) -> String { t("\(m) dakika", "\(m) minutes") }
+    static func sleepSet(_ m: Int) -> String { t("Müzik \(m) dakika sonra duracak", "Music will stop in \(m) minutes") }
+    static var sleepEndSet: String { t("Müzik bu şarkı bitince duracak", "Music will stop after this song") }
+    static var sleepCleared: String { t("Uyku zamanlayıcısı kapatıldı", "Sleep timer turned off") }
+    static var output: String { t("Ses çıkışı", "Audio output") }
+
     // Ayarlar
+    static var appearance: String { t("Görünüm", "Appearance") }
+    static func themeName(_ theme: Theme) -> String {
+        switch theme {
+        case .system: return t("Telefonun teması", "Phone setting")
+        case .dark: return t("Koyu", "Dark")
+        case .light: return t("Açık", "Light")
+        }
+    }
+    static var playback: String { t("Çalma", "Playback") }
+    static var streamQuality: String { t("Mobil veride akış kalitesi", "Streaming quality on cellular") }
+    static var normalize: String { t("Ses dengeleme", "Volume normalization") }
+    static var checkUpdates: String { t("Güncellemeleri denetle", "Check for updates") }
+    static var checking: String { t("Denetleniyor…", "Checking…") }
+    static var upToDate: String { t("Güncelsin", "You're up to date") }
+    static func upToDateText(_ v: String) -> String { t("Oxitune \(v) en yeni sürüm.", "Oxitune \(v) is the latest version.") }
+    static func updateAvailable(_ v: String) -> String { t("Yeni sürüm var: \(v)", "New version available: \(v)") }
+    static var updateHow: String { t("iPhone'da uygulama kendini güncelleyemez. Mac'te güncel kodu indirip Xcode ile yeniden kur; verilerin kalır.", "On iPhone the app can't update itself. Get the latest code on a Mac and install it again with Xcode; your data stays.") }
+    static var updateFailed: String { t("Sürüm bilgisi alınamadı.", "Couldn't check for updates.") }
+    static var ok: String { t("Tamam", "OK") }
+    static var openGitHub: String { t("GitHub'da aç", "Open on GitHub") }
     static var settings: String { t("Ayarlar", "Settings") }
     static var languageTitle: String { t("Dil", "Language") }
     static var account: String { t("Hesap", "Account") }
@@ -147,12 +194,29 @@ enum S {
         switch tab {
         case .playlists: return t("Listeler", "Playlists")
         case .albums: return t("Albümler", "Albums")
+        case .artists: return t("Sanatçılar", "Artists")
         case .songs: return t("Şarkılar", "Songs")
         case .genres: return t("Türler", "Genres")
         }
     }
     static func songs(_ count: Int) -> String { t("\(count) parça", count == 1 ? "1 song" : "\(count) songs") }
     static func genre(_ name: String) -> String { name == "Other" ? t("Diğer", "Other") : name }
+    /// Listenin ekranda görünen adı: tür, hazır liste ve yerel listelerin adı dile göre çevrilir.
+    static func title(_ playlist: Playlist) -> String {
+        if playlist.id == Offline.singlesId { return t("İndirilen Şarkılar", "Downloaded Songs") }
+        switch playlist.kind {
+        case .genre: return genre(playlist.title)
+        case .smart:
+            switch Smart(playlist) {
+            case .favorites: return t("Favoriler", "Favorites")
+            case .mostPlayed: return t("En Çok Çalınan", "Most Played")
+            case .recentlyPlayed: return t("Son Çalınan", "Recently Played")
+            case .recentlyAdded: return t("Son Eklenen", "Recently Added")
+            case nil: return playlist.title
+            }
+        default: return playlist.title
+        }
+    }
     static func length(_ minutes: Int) -> String {
         let h = minutes / 60
         let m = minutes % 60

@@ -1,17 +1,50 @@
+import AVKit
 import SwiftUI
 
-// Renkler: siyah zemin, koyu gri yüzeyler, Apple Music tonunda kırmızı vurgu.
+// Renkler: koyu temada siyah zemin ve koyu gri yüzeyler, açık temada beyaz zemin; Apple Music tonunda kırmızı vurgu.
 enum Palette {
     static let accent = Color(hex: 0xFA2D48)
-    static let bg = Color.black
-    static let elevated = Color(hex: 0x1C1C1E)
-    static let elevated2 = Color(hex: 0x2C2C2E)
-    static let fill = Color(hex: 0x787880, alpha: 0.24)
-    static let textPrimary = Color.white
-    static let textSecondary = Color(hex: 0xEBEBF5, alpha: 0.6)
-    static let textTertiary = Color(hex: 0xEBEBF5, alpha: 0.3)
-    static let separator = Color(hex: 0x545458, alpha: 0.55)
-    static let selectedTab = Color(hex: 0x636366)
+    static let bg = dynamic(dark: (0x000000, 1), light: (0xFFFFFF, 1))
+    static let elevated = dynamic(dark: (0x1C1C1E, 1), light: (0xF2F2F7, 1))
+    static let elevated2 = dynamic(dark: (0x2C2C2E, 1), light: (0xE5E5EA, 1))
+    static let fill = dynamic(dark: (0x787880, 0.24), light: (0x787880, 0.14))
+    static let textPrimary = dynamic(dark: (0xFFFFFF, 1), light: (0x000000, 1))
+    static let textSecondary = dynamic(dark: (0xEBEBF5, 0.6), light: (0x3C3C43, 0.6))
+    static let textTertiary = dynamic(dark: (0xEBEBF5, 0.3), light: (0x3C3C43, 0.3))
+    static let separator = dynamic(dark: (0x545458, 0.55), light: (0x3C3C43, 0.29))
+    static let selectedTab = dynamic(dark: (0x636366, 1), light: (0xFFFFFF, 1))
+
+    private static func dynamic(dark: (UInt32, Double), light: (UInt32, Double)) -> Color {
+        Color(uiColor: UIColor { traits in
+            let (hex, alpha) = traits.userInterfaceStyle == .light ? light : dark
+            return UIColor(
+                red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255, alpha: CGFloat(alpha)
+            )
+        })
+    }
+}
+
+extension Font {
+    /// Uygulamanın yazı tipi: telefonun "Yazı Boyutu" ayarına uyar. Düzen bozulmasın diye büyüme %30 ile sınırlıdır.
+    static func oxi(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        .system(size: min(UIFontMetrics.default.scaledValue(for: size), size * 1.3), weight: weight)
+    }
+}
+
+/// Ses çıkışı seçici (AirPlay, Bluetooth hoparlör, kulaklık).
+struct RoutePicker: UIViewRepresentable {
+    var tint = UIColor(white: 1, alpha: 0.6)
+
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = tint
+        view.activeTintColor = UIColor(Palette.accent)
+        view.prioritizesVideoDevices = false
+        return view
+    }
+
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
 }
 
 extension Color {
@@ -87,6 +120,7 @@ struct Artwork: View {
     let url: URL?
     let seed: String
     var corner: CGFloat = 10
+    var symbol = "music.note"
 
     var body: some View {
         let hue = hueOf(seed)
@@ -98,7 +132,7 @@ struct Artwork: View {
             ))
             .overlay {
                 GeometryReader { geo in
-                    Image(systemName: "music.note")
+                    Image(systemName: symbol)
                         .resizable().scaledToFit()
                         .foregroundStyle(.white.opacity(0.85))
                         .frame(width: geo.size.width * 0.42, height: geo.size.height * 0.42)
@@ -193,27 +227,27 @@ struct TrackRow<Trailing: View>: View {
                             } else if playing {
                                 PlayingBars(animate: animate)
                             } else {
-                                Text("\(index + 1)").font(.system(size: 16)).foregroundStyle(Palette.textSecondary)
+                                Text("\(index + 1)").font(.oxi(16)).foregroundStyle(Palette.textSecondary)
                             }
                         }
                         .frame(width: hasCover ? 46 : 28, height: hasCover ? 46 : nil)
                         Spacer().frame(width: 12)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(track.title)
-                                .font(.system(size: 17))
+                                .font(.oxi(17))
                                 .foregroundStyle(playing ? Palette.accent : Palette.textPrimary)
                                 .lineLimit(1)
                             HStack(spacing: 4) {
                                 if downloaded {
-                                    Image(systemName: "checkmark.circle.fill").font(.system(size: 12)).foregroundStyle(Palette.accent)
+                                    Image(systemName: "checkmark.circle.fill").font(.oxi(12)).foregroundStyle(Palette.accent)
                                         .accessibilityLabel(S.downloaded)
                                 }
-                                Text(subtitle).font(.system(size: 13)).foregroundStyle(Palette.textSecondary).lineLimit(1)
+                                Text(subtitle).font(.oxi(13)).foregroundStyle(Palette.textSecondary).lineLimit(1)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         Spacer().frame(width: 12)
-                        Text(formatTime(track.duration)).font(.system(size: 15)).foregroundStyle(Palette.textSecondary).monospacedDigit()
+                        Text(formatTime(track.duration)).font(.oxi(15)).foregroundStyle(Palette.textSecondary).monospacedDigit()
                         trailing()
                     }
                     .contentShape(Rectangle())
@@ -222,7 +256,7 @@ struct TrackRow<Trailing: View>: View {
                 if let onMore {
                     Button(action: onMore) {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(.oxi(18, weight: .semibold))
                             .foregroundStyle(Palette.textSecondary)
                             .frame(width: 40, height: 40)
                             .contentShape(Rectangle())
@@ -252,7 +286,7 @@ struct EmptyText: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 16))
+            .font(.oxi(16))
             .lineSpacing(5)
             .foregroundStyle(Palette.textSecondary)
             .multilineTextAlignment(.center)
@@ -264,7 +298,7 @@ struct EmptyText: View {
 
 extension View {
     func largeTitle() -> some View {
-        font(.system(size: 34, weight: .bold)).tracking(-0.5).foregroundStyle(Palette.textPrimary)
+        font(.oxi(34, weight: .bold)).tracking(-0.5).foregroundStyle(Palette.textPrimary)
     }
 }
 
@@ -277,9 +311,9 @@ struct SearchField: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").font(.system(size: 17)).foregroundStyle(Palette.textSecondary)
+            Image(systemName: "magnifyingglass").font(.oxi(17)).foregroundStyle(Palette.textSecondary)
             TextField("", text: Binding(get: { value }, set: onChange), prompt: Text(S.searchHint).foregroundStyle(Palette.textSecondary))
-                .font(.system(size: 17))
+                .font(.oxi(17))
                 .foregroundStyle(Palette.textPrimary)
                 .tint(Palette.accent)
                 .autocorrectionDisabled()
@@ -289,7 +323,7 @@ struct SearchField: View {
                 .onSubmit { focused = false }
             if !value.isEmpty {
                 Button { onChange("") } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 17)).foregroundStyle(Palette.textSecondary)
+                    Image(systemName: "xmark.circle.fill").font(.oxi(17)).foregroundStyle(Palette.textSecondary)
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
@@ -314,7 +348,7 @@ struct TabBar: View {
             ForEach(tabs, id: \.self) { tab in
                 Button { onSelect(tab) } label: {
                     Text(S.tab(tab))
-                        .font(.system(size: 14, weight: tab == selected ? .semibold : .regular))
+                        .font(.oxi(14, weight: tab == selected ? .semibold : .regular))
                         .foregroundStyle(Palette.textPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
@@ -341,8 +375,8 @@ struct TintedButton: View {
     var body: some View {
         Button(action: onClick) {
             HStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 17, weight: .semibold))
-                Text(text).font(.system(size: 17, weight: .semibold)).lineLimit(1)
+                Image(systemName: icon).font(.oxi(17, weight: .semibold))
+                Text(text).font(.oxi(17, weight: .semibold)).lineLimit(1)
             }
             .foregroundStyle(Palette.accent.opacity(enabled ? 1 : 0.35))
             .frame(maxWidth: .infinity)
@@ -362,8 +396,8 @@ struct BackButton: View {
     var body: some View {
         Button(action: onClick) {
             HStack(spacing: 3) {
-                Image(systemName: "chevron.left").font(.system(size: 20, weight: .semibold))
-                Text(title).font(.system(size: 17)).lineLimit(1)
+                Image(systemName: "chevron.left").font(.oxi(20, weight: .semibold))
+                Text(title).font(.oxi(17)).lineLimit(1)
             }
             .foregroundStyle(Palette.accent)
             .frame(height: 44)
@@ -381,7 +415,7 @@ struct NavIcon: View {
 
     var body: some View {
         Button(action: onClick) {
-            Image(systemName: icon).font(.system(size: 20, weight: .medium)).foregroundStyle(Palette.accent)
+            Image(systemName: icon).font(.oxi(20, weight: .medium)).foregroundStyle(Palette.accent)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
