@@ -92,7 +92,30 @@ enum BgMsg {
     Upload(u64, upload::UploadMsg),
     /// Arka plandaki bir işin kullanıcıya gösterilecek hatası.
     Note(String),
+    /// Klasör izleme: yeni bulunan parçalar ve artık bulunmayan dosyalar.
+    Watched { tracks: Vec<Track>, gone: Vec<PathBuf> },
+    TagsEdited { path: PathBuf, result: Result<Track, String> },
 }
+
+/// Açık "etiketleri düzenle" penceresi.
+pub(crate) struct TagEditor {
+    path: PathBuf,
+    title: String,
+    artist: String,
+    album: String,
+    album_artist: String,
+    genre: String,
+    year: String,
+    track_no: String,
+    disc_no: String,
+    error: String,
+    busy: bool,
+}
+
+/// Kitaplık klasörleri bu aralıkla yeni ve silinmiş dosyalar için denetlenir.
+const WATCH_INTERVAL: Duration = Duration::from_secs(120);
+/// Bu kadar yeni değişmiş dosya (kopyalanıyor olabilir) bir sonraki tura bırakılır.
+const SETTLE_TIME: Duration = Duration::from_secs(10);
 
 enum RowAction {
     Select(usize),
@@ -102,6 +125,9 @@ enum RowAction {
     /// (satır, liste): parçayı seçilen çalma listesine ekle.
     AddTo(usize, usize),
     Favorite(usize),
+    EditTags(usize),
+    /// (satır, yeni sıra): parçayı liste içinde taşı.
+    Move(usize, usize),
 }
 
 enum LibAction {
@@ -211,6 +237,9 @@ pub struct App {
     /// Son aralıklı kayıttan beri bir şey olmuş olabilir mi (girdi, arka plan iletisi)?
     touched: bool,
     upcoming: Option<Upcoming>,
+    watch_at: Option<std::time::Instant>,
+    watching: bool,
+    tag_editor: Option<TagEditor>,
     /// Favoriler, çalma sayıları ve son çalınma zamanları.
     pub(crate) stats: Stats,
     /// Çalan parça bu çalışta sayıldı mı?
@@ -343,6 +372,9 @@ impl App {
             rng: seed | 1,
             touched: false,
             upcoming: None,
+            watch_at: None,
+            watching: false,
+            tag_editor: None,
             stats: saved.stats,
             counted: false,
             listen_started: 0,
@@ -553,6 +585,22 @@ impl App {
                 BgMsg::Server(msg) => self.on_server(msg),
                 BgMsg::Upload(run, msg) => self.on_upload(run, msg),
                 BgMsg::Note(text) => self.status = text,
+                BgMsg::Watched { tracks, gone } => {
+                    self.watching = false;
+                    if tracks.is_empty() && gone.is_empty() {
+                        continue;
+                    }
+                    let (added, removed) = (tracks.len(), gone.len());
+                    let gone: HashSet<PathBuf> = gone.into_iter().collect();
+                    self.library.tracks.retain(|t| t.remote.is_some() || !gone.contains(&t.path));
+                    self.library.merge(tracks);
+                    self.lib_tree_stale = true;
+                    self.status = trf!(
+                        "Library updated: {added} new, {removed} removed",
+                        "Kitaplık güncellendi: {added} yeni, {removed} silinmiş"
+                    );
+                }
+                BgMsg::TagsEdited { path, result } => self.on_tags_edited(path, result),
                 BgMsg::UpdateDownloaded(result) => self.on_update_downloaded(result),
                 BgMsg::Bio { artist, result } => {
                     if self.modern.bio.artist == artist {
@@ -961,6 +1009,247 @@ impl App {
         self.renaming = None;
         self.scroll_to = None;
         self.modern.tab = modern::ModernTab::Playlist;
+    }
+
+    /// Kitaplık klasörlerini aralıklarla denetler: yeni dosyalar eklenir,
+    /// silinenler kitaplıktan çıkar. Bulunamayan klasöre (çıkarılmış disk) dokunulmaz.
+    fn watch_tick(&mut self) {
+        let due = self.watch_at.map_or(true, |at| at.elapsed() >= WATCH_INTERVAL);
+        if !due || self.watching || self.pending_scans > 0 || self.library.folders.is_empty() {
+            return;
+        }
+        self.watching = true;
+        self.watch_at = Some(std::time::Instant::now());
+        let folders = self.library.folders.clone();
+        let known: HashSet<PathBuf> =
+            self.library.tracks.iter().filter(|t| t.remote.is_none()).map(|t| t.path.clone()).collect();
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let (added, gone) = oxitune_core::folder_changes(&folders, &known);
+            let settled = |path: &PathBuf| {
+                let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+                modified.and_then(|at| at.elapsed().ok()).map_or(true, |age| age >= SETTLE_TIME)
+            };
+            let tracks = added.iter().filter(|p| settled(p)).map(|p| Track::from_path(p)).collect();
+            let _ = tx.send(BgMsg::Watched { tracks, gone });
+            ctx.request_repaint();
+        });
+    }
+
+    // ---- etiket düzenleme ---------------------------------------------------
+
+    pub(crate) fn open_tag_editor(&mut self, track: &Track) {
+        if track.remote.is_some() {
+            return self.notify(tr("Songs that come from the server cannot be edited here.", "Sunucudan gelen şarkılar burada düzenlenemez."));
+        }
+        let edit = oxitune_core::TagEdit::of(track);
+        let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+        self.tag_editor = Some(TagEditor {
+            path: track.path.clone(),
+            title: edit.title,
+            artist: edit.artist,
+            album: edit.album,
+            album_artist: edit.album_artist,
+            genre: edit.genre,
+            year: number(edit.year),
+            track_no: number(edit.track_no),
+            disc_no: number(edit.disc_no),
+            error: String::new(),
+            busy: false,
+        });
+    }
+
+    fn ui_tag_editor(&mut self, ctx: &egui::Context) {
+        let Some(mut editor) = self.tag_editor.take() else { return };
+        let (mut open, mut save, mut cancel) = (true, false, false);
+        egui::Window::new(tr("Edit tags", "Etiketleri düzenle"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                let name = editor.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                ui.label(RichText::new(name).small().weak());
+                egui::Grid::new("tag-editor").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                    let row = |ui: &mut egui::Ui, label: &str, value: &mut String, width: f32| {
+                        ui.label(label);
+                        ui.add(egui::TextEdit::singleline(value).desired_width(width));
+                        ui.end_row();
+                    };
+                    row(ui, tr("Title", "Başlık"), &mut editor.title, 300.0);
+                    row(ui, tr("Artist", "Sanatçı"), &mut editor.artist, 300.0);
+                    row(ui, tr("Album", "Albüm"), &mut editor.album, 300.0);
+                    row(ui, tr("Album artist", "Albüm sanatçısı"), &mut editor.album_artist, 300.0);
+                    row(ui, tr("Genre", "Tür"), &mut editor.genre, 300.0);
+                    row(ui, tr("Year", "Yıl"), &mut editor.year, 70.0);
+                    row(ui, tr("Track number", "Parça no"), &mut editor.track_no, 70.0);
+                    row(ui, tr("Disc number", "Disk no"), &mut editor.disc_no, 70.0);
+                });
+                if !editor.error.is_empty() {
+                    ui.colored_label(Color32::from_rgb(235, 100, 90), &editor.error);
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    save = ui.add_enabled(!editor.busy, egui::Button::new(tr("Save to the file", "Dosyaya kaydet"))).clicked();
+                    cancel = ui.button(tr("Cancel", "Vazgeç")).clicked();
+                    if editor.busy {
+                        ui.spinner();
+                    }
+                });
+            });
+        if save {
+            self.save_tags(&mut editor);
+        }
+        if open && !cancel {
+            self.tag_editor = Some(editor);
+        }
+    }
+
+    fn save_tags(&mut self, editor: &mut TagEditor) {
+        // Boş kutu "yok" demektir; yazı girilmişse sayı olmalıdır.
+        let number = |text: &str| match text.trim() {
+            "" => Ok(None),
+            digits => digits.parse::<u32>().map(Some).map_err(|_| ()),
+        };
+        let (Ok(year), Ok(track_no), Ok(disc_no)) = (number(&editor.year), number(&editor.track_no), number(&editor.disc_no)) else {
+            editor.error = tr("Year, track and disc must be numbers.", "Yıl, parça ve disk numarası sayı olmalı.").into();
+            return;
+        };
+        // Çalan (ya da sırada açılmış) dosya değiştirilemez: çözücü onu okuyor.
+        let in_use = self.state != PlayState::Stopped && self.now_playing.as_ref().is_some_and(|t| t.path == editor.path)
+            || self.upcoming.as_ref().is_some_and(|u| u.queued && u.path == editor.path);
+        if in_use {
+            editor.error = tr(
+                "This song is playing right now. Stop it or wait until it ends, then save.",
+                "Bu şarkı şu an çalıyor. Durdur ya da bitmesini bekle, sonra kaydet.",
+            )
+            .into();
+            return;
+        }
+        let edit = oxitune_core::TagEdit {
+            title: editor.title.clone(),
+            artist: editor.artist.clone(),
+            album: editor.album.clone(),
+            album_artist: editor.album_artist.clone(),
+            genre: editor.genre.clone(),
+            year,
+            track_no,
+            disc_no,
+        };
+        editor.busy = true;
+        editor.error.clear();
+        let (path, tx, ctx) = (editor.path.clone(), self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let result = oxitune_core::write_tags(&path, &edit).map(|()| Track::from_path(&path));
+            let _ = tx.send(BgMsg::TagsEdited { path, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn on_tags_edited(&mut self, path: PathBuf, result: Result<Track, String>) {
+        let new = match result {
+            Ok(new) => new,
+            Err(e) => {
+                if let Some(editor) = self.tag_editor.as_mut().filter(|e| e.path == path) {
+                    editor.busy = false;
+                    editor.error = e;
+                } else {
+                    self.notify(e);
+                }
+                return;
+            }
+        };
+        if self.tag_editor.as_ref().is_some_and(|e| e.path == path) {
+            self.tag_editor = None;
+        }
+        let playlist_tracks = self.playlists.iter_mut().flat_map(|p| p.tracks.iter_mut());
+        for track in playlist_tracks
+            .chain(self.library.tracks.iter_mut())
+            .chain(self.queue.tracks.iter_mut())
+            .chain(self.now_playing.iter_mut())
+            .filter(|t| t.path == path && t.remote.is_none())
+        {
+            // Elle yazılan bilgiler artık dosyadadır; çevrimiçi arama onları değiştirmesin.
+            *track = Track { online_checked: true, tags_synced: true, added: track.added, ..new.clone() };
+        }
+        // Sanatçı ya da albüm değiştiyse parçanın kitaplıktaki yeri de değişir.
+        self.library.merge(Vec::new());
+        self.lib_tree_stale = true;
+        self.notify(trf!("Tags saved: {}", "Etiketler kaydedildi: {}", new.title));
+    }
+
+    // ---- M3U ve liste içi sıralama ---------------------------------------------
+
+    /// Bir M3U dosyasını bu bilgisayarda yeni bir çalma listesi olarak açar.
+    pub(crate) fn import_m3u(&mut self) {
+        let Some(file) = rfd::FileDialog::new().add_filter(tr("Playlists", "Çalma listeleri"), &["m3u", "m3u8"]).pick_file() else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&file) else {
+            return self.notify(tr("The playlist file could not be read.", "Liste dosyası okunamadı."));
+        };
+        let base = file.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let paths = oxitune_core::read_m3u(&String::from_utf8_lossy(&bytes), &base);
+        if paths.is_empty() {
+            return self.notify(tr("No songs found in that playlist file.", "Liste dosyasında şarkı bulunamadı."));
+        }
+        let name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| tr("Imported", "İçe aktarılan").into());
+        self.playlists.push(Playlist::new(name));
+        self.phone.rev += 1;
+        let index = self.playlists.len() - 1;
+        if !self.is_phone() {
+            self.active = index;
+            self.selected = None;
+        }
+        self.scan(paths, ScanTarget::Playlist { index, play_first: false });
+    }
+
+    /// Listeyi M3U8 dosyası olarak kaydeder.
+    pub(crate) fn export_m3u(&mut self, playlist: usize) {
+        let Some(list) = self.playlists.get(playlist) else { return };
+        let file = rfd::FileDialog::new()
+            .add_filter("M3U8", &["m3u8"])
+            .set_file_name(format!("{}.m3u8", list.display_name().replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_")))
+            .save_file();
+        let Some(file) = file else { return };
+        match std::fs::write(&file, oxitune_core::write_m3u(&list.tracks)) {
+            Ok(()) => self.notify(trf!("Saved: {}", "Kaydedildi: {}", file.display())),
+            Err(e) => self.notify(trf!("Could not save the playlist: {e}", "Liste kaydedilemedi: {e}")),
+        }
+    }
+
+    /// Parçayı liste içinde `row` sırasından `to` sırasına taşır (sunucudaki listede de).
+    pub(crate) fn move_in_list(&mut self, playlist: usize, row: usize, to: usize) {
+        let Some(list) = self.playlists.get_mut(playlist).filter(|p| p.kind == PlaylistKind::Normal) else { return };
+        if row == to || row >= list.tracks.len() || to >= list.tracks.len() {
+            return;
+        }
+        let track = list.tracks.remove(row);
+        let entry = track.remote.as_ref().map(|r| r.entry.clone()).unwrap_or_default();
+        list.tracks.insert(to, track);
+        let server = list.server_id.clone();
+        // Taşınan ve arada kalan satırların yeni yerleri.
+        let shifted = |at: usize| {
+            if at == row {
+                to
+            } else if row < at && at <= to {
+                at - 1
+            } else if to <= at && at < row {
+                at + 1
+            } else {
+                at
+            }
+        };
+        if let Some((pl, at)) = self.playing.filter(|(pl, _)| *pl == playlist) {
+            self.playing = Some((pl, shifted(at)));
+        }
+        if self.active == playlist {
+            self.selected = self.selected.map(shifted);
+        }
+        self.phone.rev += 1;
+        if let Some(id) = server.filter(|_| !entry.is_empty()) {
+            self.server_op(ListOp::Move { id, entry, index: to });
+        }
     }
 
     /// Uyku zamanlayıcısı: süre dolarken sesi kısar, dolunca duraklatır.
@@ -1466,6 +1755,14 @@ impl App {
                     ui.close_menu();
                     self.new_playlist();
                 }
+                if ui.button(tr("Import a playlist (M3U)…", "Çalma listesi içe aktar (M3U)…")).clicked() {
+                    ui.close_menu();
+                    self.import_m3u();
+                }
+                if ui.button(tr("Export this playlist (M3U)…", "Bu listeyi dışa aktar (M3U)…")).clicked() {
+                    ui.close_menu();
+                    self.export_m3u(self.active);
+                }
                 ui.separator();
                 let settings_label = if self.update.release.is_some() {
                     format!("{} •", tr("Settings…", "Ayarlar…"))
@@ -1601,7 +1898,9 @@ impl App {
     }
 
     fn rescan_library(&mut self) {
-        self.library.tracks.retain(|t| t.remote.is_some());
+        // Şu an bulunamayan klasörlerin (çıkarılmış disk) parçaları kitaplıkta kalır.
+        let present: Vec<PathBuf> = self.library.folders.iter().filter(|f| f.is_dir()).cloned().collect();
+        self.library.tracks.retain(|t| t.remote.is_some() || !present.iter().any(|f| t.path.starts_with(f)));
         self.sync_server();
         self.lib_tree_stale = true;
         let folders = self.library.folders.clone();
@@ -1897,6 +2196,25 @@ impl App {
                             action = Some(RowAction::LookUp(index));
                             ui.close_menu();
                         }
+                        if track.remote.is_none() && ui.button(tr("Edit tags…", "Etiketleri düzenle…")).clicked() {
+                            action = Some(RowAction::EditTags(index));
+                            ui.close_menu();
+                        }
+                        if !dynamic {
+                            let last = tracks.len() - 1;
+                            if index > 0 && ui.button(tr("Move up", "Yukarı taşı")).clicked() {
+                                action = Some(RowAction::Move(index, index - 1));
+                                ui.close_menu();
+                            }
+                            if index < last && ui.button(tr("Move down", "Aşağı taşı")).clicked() {
+                                action = Some(RowAction::Move(index, index + 1));
+                                ui.close_menu();
+                            }
+                            if index > 0 && ui.button(tr("Move to the top", "En üste taşı")).clicked() {
+                                action = Some(RowAction::Move(index, 0));
+                                ui.close_menu();
+                            }
+                        }
                         if let Some(playlist) = server::playlist_menu(ui, &self.playlists, track.remote.is_some()) {
                             action = Some(RowAction::AddTo(index, playlist));
                         }
@@ -1919,6 +2237,12 @@ impl App {
                 self.play_at(self.active, index);
             }
             Some(RowAction::Remove(index)) => self.remove_track(index),
+            Some(RowAction::EditTags(index)) => {
+                if let Some(track) = self.playlists[self.active].tracks.get(index).cloned() {
+                    self.open_tag_editor(&track);
+                }
+            }
+            Some(RowAction::Move(row, to)) => self.move_in_list(self.active, row, to),
             Some(RowAction::Favorite(index)) => {
                 if let Some(track) = self.playlists[self.active].tracks.get(index).cloned() {
                     self.toggle_favorite(&track);
@@ -2457,6 +2781,7 @@ impl eframe::App for App {
             self.step(true, true);
         }
         self.sleep_tick();
+        self.watch_tick();
 
         if self.is_phone() {
             self.ui_phone(ctx);
@@ -2508,6 +2833,7 @@ impl eframe::App for App {
             });
         self.settings_open = settings_open;
         self.ui_confirm_delete(ctx);
+        self.ui_tag_editor(ctx);
 
         let mut plugins_open = self.show_plugins;
         egui::Window::new(tr("Installed plugins", "Yüklü eklentiler"))
@@ -2554,6 +2880,9 @@ impl eframe::App for App {
         } else if self.server.connected() {
             // Aralıklı eşitleme için ara sıra uyan.
             ctx.request_repaint_after(Duration::from_secs(60));
+        }
+        if !self.library.folders.is_empty() {
+            ctx.request_repaint_after(WATCH_INTERVAL);
         }
         if self.touched {
             // Son değişiklikten sonra pencere boşta kalsa da kayıt yapılsın.

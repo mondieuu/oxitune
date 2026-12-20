@@ -698,6 +698,44 @@ mod tests {
         assert_eq!(audio_before, audio_after, "ses verisi değişmemeli");
     }
 
+    #[test]
+    fn edited_tags_replace_the_old_ones_and_keep_the_audio() {
+        use crate::track::{write_missing_tags, write_tags, TagEdit, TagUpdate, Track};
+
+        let dir = std::env::temp_dir().join(format!("oxitune-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("parca.flac");
+        write_test_flac(&path, 3, true);
+        let old = TagUpdate { title: "Eski".into(), artist: "Eski Sanatçı".into(), genre: "Pop".into(), year: Some(1999), ..Default::default() };
+        assert_eq!(write_missing_tags(&path, &old), Ok(true));
+        let audio_before: Vec<f32> = open_source(&path, ProcessorChain::new()).unwrap().collect();
+
+        let edit = TagEdit {
+            title: " Yeni ".into(),
+            artist: "Yeni Sanatçı".into(),
+            album: "Albüm".into(),
+            album_artist: "Çeşitli".into(),
+            genre: String::new(),
+            year: None,
+            track_no: Some(4),
+            disc_no: Some(2),
+        };
+        let result = write_tags(&path, &edit);
+        let track = Track::from_path(&path);
+        let audio_after: Vec<f32> = open_source(&path, ProcessorChain::new()).unwrap().collect();
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert_eq!(result, Ok(()));
+        assert_eq!((track.title.as_str(), track.artist.as_str(), track.album.as_str()), ("Yeni", "Yeni Sanatçı", "Albüm"));
+        assert_eq!((track.album_artist.as_str(), track.track_no, track.disc_no), ("Çeşitli", Some(4), Some(2)));
+        // Boş bırakılan alanlar dosyadan silinir.
+        assert_eq!((track.genre.as_str(), track.year), ("", None));
+        assert_eq!(TagEdit::of(&track), TagEdit { title: "Yeni".into(), ..edit });
+        assert_eq!(audio_before, audio_after, "ses verisi değişmemeli");
+        assert_eq!(files, 1, "geçici dosya kalmamalı");
+    }
+
     /// lofty, yalnızca STREAMINFO içeren FLAC'a etiketi okunamaz biçimde
     /// ekliyor. Doğrulama bunu yakalamalı ve özgün dosyayı bozmamalı.
     #[test]

@@ -60,6 +60,8 @@ pub enum ListOp {
     Rename { id: String, name: String },
     Add { id: String, items: Vec<String> },
     Remove { id: String, entry: String },
+    /// Satırı listede `index` sırasına taşır.
+    Move { id: String, entry: String, index: usize },
     Delete { id: String },
 }
 
@@ -266,6 +268,11 @@ impl Connection {
             ListOp::Remove { id, entry } => self
                 .request("DELETE", &format!("/Playlists/{id}/Items"), API_TIMEOUT)?
                 .query("entryIds", entry)
+                .call()
+                .map(|_| None)
+                .map_err(describe),
+            ListOp::Move { id, entry, index } => self
+                .request("POST", &format!("/Playlists/{id}/Items/{entry}/Move/{index}"), API_TIMEOUT)?
                 .call()
                 .map(|_| None)
                 .map_err(describe),

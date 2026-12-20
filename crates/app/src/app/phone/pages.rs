@@ -136,11 +136,13 @@ impl App {
             let library = [
                 Item::action(tr("Upload a song", "Şarkı yükle")),
                 Item::action(tr("Show a folder from this PC", "Bu bilgisayardan klasör göster")),
+                Item::action(tr("Import a playlist (M3U)", "Çalma listesi içe aktar (M3U)")),
             ];
             match s.group(tr("Library", "Kitaplık"), &library) {
                 Some(0) if self.server.connected() => self.open_upload(),
                 Some(0) => self.notify(tr("Sign in to the server first", "Önce sunucuya giriş yap")),
-                Some(_) => self.pick_library_folder(),
+                Some(1) => self.pick_library_folder(),
+                Some(_) => self.import_m3u(),
                 None => {}
             }
             let folders = self.library.folders.clone();
@@ -735,6 +737,9 @@ impl App {
             Artist,
             Album,
             Remove,
+            /// Listede yukarı (`true`) ya da aşağı taşı.
+            Move(bool),
+            Edit,
             NewList,
             AddTo(ListId),
         }
@@ -768,7 +773,15 @@ impl App {
                 if album_key(track).is_some() {
                     add(line(tr("Go to album", "Albüme git"), false), TrackAct::Album);
                 }
+                if track.remote.is_none() {
+                    add(line(tr("Edit tags…", "Etiketleri düzenle…"), false), TrackAct::Edit);
+                }
                 if from.is_some() {
+                    // Taşıma yalnızca liste kendi sırasıyla görünürken anlamlıdır.
+                    if self.phone.sort == Sort::ListOrder && self.phone.detail_query.trim().is_empty() {
+                        add(line(tr("Move up", "Yukarı taşı"), false), TrackAct::Move(true));
+                        add(line(tr("Move down", "Aşağı taşı"), false), TrackAct::Move(false));
+                    }
                     add(line(tr("Remove from this playlist", "Bu listeden çıkar"), true), TrackAct::Remove);
                 }
                 add(heading(tr("Add to playlist", "Çalma listesine ekle")), TrackAct::None);
@@ -880,6 +893,12 @@ impl App {
                         self.remove_from_list(id, &track);
                     }
                 }
+                TrackAct::Move(up) => {
+                    if let Some(id) = &from {
+                        self.nudge_in_list(id, &track, up);
+                    }
+                }
+                TrackAct::Edit => self.open_tag_editor(&track),
                 TrackAct::NewList => {
                     self.open_sheet(Sheet::Name { purpose: NameFor::NewList { with: Some(track) }, text: String::new() })
                 }

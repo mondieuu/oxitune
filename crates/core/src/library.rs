@@ -19,6 +19,12 @@ pub fn is_supported(path: &Path) -> bool {
 /// Verilen dosya ve klasörleri (alt klasörlerle birlikte) tarar,
 /// desteklenen ses dosyalarını etiketleriyle birlikte döndürür.
 pub fn scan_paths(paths: &[PathBuf]) -> Vec<Track> {
+    list_files(paths).iter().map(|p| Track::from_path(p)).collect()
+}
+
+/// Verilen dosya ve klasörlerdeki desteklenen ses dosyalarının yolları
+/// (etiketler okunmaz; klasör izleme için hızlı bir döküm).
+pub fn list_files(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = Vec::new();
     for path in paths {
         if path.is_dir() {
@@ -35,7 +41,21 @@ pub fn scan_paths(paths: &[PathBuf]) -> Vec<Track> {
             files.push(path.clone());
         }
     }
-    files.iter().map(|p| Track::from_path(p)).collect()
+    files
+}
+
+/// Klasörlerin şimdiki içeriğini kitaplıkla karşılaştırır: (yeni dosyalar,
+/// artık bulunmayan dosyalar). Kendisi bulunamayan klasör (çıkarılmış disk,
+/// kopmuş ağ sürücüsü) hiç değişmemiş sayılır ki parçaları kitaplıktan silinmesin.
+pub fn folder_changes(folders: &[PathBuf], known: &HashSet<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let present: Vec<PathBuf> = folders.iter().filter(|f| f.is_dir()).cloned().collect();
+    let found: HashSet<PathBuf> = list_files(&present).into_iter().collect();
+    let mut added: Vec<PathBuf> = found.iter().filter(|p| !known.contains(*p)).cloned().collect();
+    let mut gone: Vec<PathBuf> =
+        known.iter().filter(|p| !found.contains(*p) && present.iter().any(|f| p.starts_with(f))).cloned().collect();
+    added.sort();
+    gone.sort();
+    (added, gone)
 }
 
 /// Müzik kütüphanesi: izlenen klasörler ve içlerinde bulunan parçalar.
@@ -147,6 +167,21 @@ mod tests {
         lib.remove_folder(Path::new("b"));
         assert_eq!(lib.tracks.len(), 1);
         assert!(lib.folders.is_empty());
+    }
+
+    #[test]
+    fn folder_changes_are_found_without_losing_missing_folders() {
+        let dir = std::env::temp_dir().join(format!("oxitune-watch-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a/eski.mp3"), b"x").unwrap();
+        std::fs::write(dir.join("a/yeni.flac"), b"x").unwrap();
+        let unplugged = dir.join("takili-degil");
+        let known = HashSet::from([dir.join("a/eski.mp3"), dir.join("a/silinen.mp3"), unplugged.join("kalan.mp3")]);
+        let (added, gone) = folder_changes(&[dir.join("a"), unplugged], &known);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(added, [dir.join("a/yeni.flac")]);
+        // Bulunamayan klasörün parçası "silinmiş" sayılmaz.
+        assert_eq!(gone, [dir.join("a/silinen.mp3")]);
     }
 
     #[test]

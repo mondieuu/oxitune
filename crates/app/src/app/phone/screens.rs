@@ -565,6 +565,13 @@ impl App {
                     self.open_sheet(Sheet::Confirm(Confirm::DeleteList(id.clone(), header.title.clone())));
                 }
                 y += 34.0;
+                let label = tr("Export as M3U", "M3U olarak dışa aktar");
+                if link(ui, Id::new("detail-export"), pos2((x0 + x1) / 2.0, y), Align2::CENTER_TOP, label, 15.0, Weight::Regular, ACCENT) {
+                    if let Some(index) = self.list_index(id) {
+                        self.export_m3u(index);
+                    }
+                }
+                y += 34.0;
             }
             y + self.bottom_pad()
         });

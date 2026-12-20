@@ -374,7 +374,7 @@ impl App {
             return;
         };
         let item = track.and_then(|t| t.remote.as_ref()).map(|r| r.id.clone());
-        let mut send = |report| {
+        let send = |report| {
             let _ = self.server.jobs.send(Job::Report(connection.clone(), report));
         };
         match (self.server.reported.take(), item) {

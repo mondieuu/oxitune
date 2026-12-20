@@ -372,6 +372,118 @@ pub fn write_missing_tags(path: &Path, update: &TagUpdate) -> Result<bool, Strin
     outcome.map(|()| true)
 }
 
+/// Elle düzenlenen etiketler. Bütün alanlar dosyaya olduğu gibi yazılır;
+/// boş bırakılan alan dosyadan silinir.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TagEdit {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub genre: String,
+    pub year: Option<u32>,
+    pub track_no: Option<u32>,
+    pub disc_no: Option<u32>,
+}
+
+impl TagEdit {
+    pub fn of(track: &Track) -> Self {
+        TagEdit {
+            // Dosya adından türetilmiş başlık etiket sayılmaz.
+            title: if track.title_is_file_name() { String::new() } else { track.title.clone() },
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            album_artist: track.album_artist.clone(),
+            genre: track.genre.clone(),
+            year: track.year,
+            track_no: track.track_no,
+            disc_no: track.disc_no,
+        }
+    }
+}
+
+/// Kullanıcının düzenlediği etiketleri dosyaya yazar. `write_missing_tags`
+/// gibi önce bir kopyaya yazılır; etiketler geri okunabiliyor ve ses verisi
+/// değişmemişse kopya özgün dosyanın yerine geçer.
+pub fn write_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
+    let mut tagged = Probe::open(path)
+        .and_then(|p| p.read())
+        .map_err(|e| trf!("Could not read the tags: {e}", "Etiketler okunamadı: {e}"))?;
+    let tag_type = tagged.primary_tag_type();
+    if tagged.tag(tag_type).is_none() {
+        tagged.insert_tag(Tag::new(tag_type));
+    }
+    let tag = tagged.tag_mut(tag_type).ok_or(tr("Could not create a tag", "Etiket oluşturulamadı"))?;
+    let (title, artist, album) = (edit.title.trim(), edit.artist.trim(), edit.album.trim());
+    match title.is_empty() {
+        true => tag.remove_title(),
+        false => tag.set_title(title.to_string()),
+    }
+    match artist.is_empty() {
+        true => tag.remove_artist(),
+        false => tag.set_artist(artist.to_string()),
+    }
+    match album.is_empty() {
+        true => tag.remove_album(),
+        false => tag.set_album(album.to_string()),
+    }
+    match edit.genre.trim() {
+        "" => tag.remove_genre(),
+        genre => tag.set_genre(genre.to_string()),
+    }
+    // RIFF INFO (WAV) bu alanı taşıyamaz; kitaplık öyle etiketlerde yok sayar.
+    match edit.album_artist.trim() {
+        "" => tag.remove_key(ItemKey::AlbumArtist),
+        name => {
+            tag.insert_text(ItemKey::AlbumArtist, name.to_string());
+        }
+    }
+    match edit.year {
+        Some(year) => tag.set_date(Timestamp { year: year.min(9999) as u16, ..Default::default() }),
+        None => tag.remove_date(),
+    }
+    match edit.track_no {
+        Some(number) => tag.set_track(number),
+        None => tag.remove_track(),
+    }
+    match edit.disc_no {
+        Some(number) => tag.set_disk(number),
+        None => tag.remove_disk(),
+    }
+
+    let file_name = path.file_name().ok_or(tr("Invalid file path", "Geçersiz dosya yolu"))?.to_string_lossy();
+    let temp = path.with_file_name(format!(".oxitune-tmp-{file_name}"));
+    let outcome = (|| {
+        std::fs::copy(path, &temp).map_err(|e| trf!("Could not create a temporary copy: {e}", "Geçici kopya oluşturulamadı: {e}"))?;
+        tagged
+            .save_to_path(&temp, WriteOptions::default())
+            .map_err(|e| trf!("Could not write the tags: {e}", "Etiketler yazılamadı: {e}"))?;
+        let check = Probe::open(&temp)
+            .and_then(|p| p.read())
+            .map_err(|e| trf!("Could not verify the written file: {e}", "Yazılan dosya doğrulanamadı: {e}"))?;
+        let written = check.tag(tag_type);
+        let same = |value: Option<std::borrow::Cow<str>>, wanted: &str| value.map(|s| s.trim().to_string()).unwrap_or_default() == wanted;
+        let ok = match written {
+            Some(tag) => same(tag.title(), title) && same(tag.artist(), artist) && same(tag.album(), album),
+            // Bütün alanlar silindiyse etiketin kendisi de kalkmış olabilir.
+            None => title.is_empty() && artist.is_empty() && album.is_empty(),
+        };
+        if !ok {
+            return Err(tr("The written tags could not be read back; write cancelled", "Yazılan etiketler geri okunamadı; yazma iptal edildi").to_string());
+        }
+        if let Some(original_audio) = crate::engine::audio_fingerprint(path) {
+            if crate::engine::audio_fingerprint(&temp) != Some(original_audio) {
+                return Err(tr("The audio data changed; write cancelled", "Ses verisi değişti; yazma iptal edildi").to_string());
+            }
+        }
+        std::fs::rename(&temp, path).map_err(|e| trf!("Could not replace the file: {e}", "Dosya değiştirilemedi: {e}"))
+    })();
+    if outcome.is_err() {
+        std::fs::remove_file(&temp).ok();
+    }
+    outcome
+}
+
 /// Saniyeyi `d:ss` ya da `s:dd:ss` biçiminde yazar.
 pub fn fmt_time(secs: f64) -> String {
     if !secs.is_finite() || secs < 0.0 {

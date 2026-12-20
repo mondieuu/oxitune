@@ -797,16 +797,31 @@ impl App {
         self.add_tracks_to(index, vec![track.clone()]);
     }
 
+    /// Şarkının listedeki satırı. Aynı şarkı listede iki kez olabilir; satır kimliği doğru olanı gösterir.
+    pub(super) fn list_row(&self, list: usize, track: &Track) -> Option<usize> {
+        let entry = track.remote.as_ref().map(|r| r.entry.as_str()).unwrap_or_default();
+        let tracks = &self.playlists.get(list)?.tracks;
+        tracks
+            .iter()
+            .position(|t| !entry.is_empty() && t.remote.as_ref().is_some_and(|r| r.entry == entry))
+            .or_else(|| tracks.iter().position(|t| t.path == track.path))
+    }
+
+    /// Şarkıyı listede bir satır yukarı ya da aşağı taşır.
+    fn nudge_in_list(&mut self, id: &ListId, track: &Track, up: bool) {
+        let Some(index) = self.list_index(id) else { return };
+        let Some(row) = self.list_row(index, track) else { return };
+        let to = if up { row.checked_sub(1) } else { Some(row + 1).filter(|to| *to < self.playlists[index].tracks.len()) };
+        if let Some(to) = to {
+            self.move_in_list(index, row, to);
+        }
+    }
+
     fn remove_from_list(&mut self, id: &ListId, track: &Track) {
         let Some(index) = self.list_index(id) else { return };
         let entry = track.remote.as_ref().map(|r| r.entry.clone()).unwrap_or_default();
+        let Some(row) = self.list_row(index, track) else { return };
         let tracks = &mut self.playlists[index].tracks;
-        // Aynı şarkı listede iki kez olabilir; satır kimliği doğru olanı gösterir.
-        let row = tracks
-            .iter()
-            .position(|t| !entry.is_empty() && t.remote.as_ref().is_some_and(|r| r.entry == entry))
-            .or_else(|| tracks.iter().position(|t| t.path == track.path));
-        let Some(row) = row else { return };
         tracks.remove(row);
         self.phone.rev += 1;
         if let ListId::Server(id) = id {
