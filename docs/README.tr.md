@@ -39,7 +39,7 @@ Yönetici izni gerekmez. Kurucu Başlat menüsü ve masaüstü kısayolları ekl
 - **Sıra.** *Sıradaki çal*, *Sıraya ekle* ve yeniden sıralanabilen *Sıradakiler* listesi.
 - **Sanatçılar, albümler, diskler.** Sanatçıya göre gezin; çok diskli albümler ve derlemeler bir arada kalır.
 - **Kitaplığınız güncel kalır.** Klasörler iki dakikada bir yeni ve silinmiş dosyalar için denetlenir. Kendi dosyalarınızın etiketlerini düzenleyin, M3U listelerini içe ya da dışa aktarın.
-- **Şarkı indirme (Vinyra).** Şarkı listesi yazın, TXT dosyası açın ya da YouTube / Spotify liste bağlantısı yapıştırın; [Vinyra](https://github.com/mondieuu/vinyra)'nın indirme çekirdeği her şarkıyı YouTube'da bulur, etiketleri ve kapağıyla MP3, M4A, FLAC ya da WAV olarak doğrudan kitaplığınıza kaydeder. Oxitune ile gelmeyen `yt-dlp` ve FFmpeg gerekir: kuruluysa bulunur, isterseniz winget ile kurulur. Yalnızca indirme hakkınız olanları indirin.
+- **Şarkı indirme (Vinyra).** Şarkı listesi yazın, TXT dosyası açın ya da YouTube / Spotify liste bağlantısı yapıştırın; [Vinyra](https://github.com/mondieuu/vinyra)'nın indirme çekirdeği her şarkıyı YouTube'da bulur, etiketleri ve kapağıyla MP3, M4A, FLAC ya da WAV olarak doğrudan kitaplığınıza kaydeder. Oxitune ile gelmeyen `yt-dlp` ve FFmpeg gerekir: kuruluysa bulunur, isterseniz winget ile kurulur. Oxitune, `yt-dlp`'nin kendi kopyasını güncel tutar (indirme ekranı açılınca, günde en çok bir kez bakılır). Yalnızca indirme hakkınız olanları indirin.
 - **Uyku zamanlayıcısı, bildirim alanı ve mini oynatıcı.** Müziği bir süre sonra ya da şarkının sonunda durdurun, pencere kapalıyken bildirim alanından çalmayı sürdürün ya da Oxitune'u hep üstte duran küçük bir pencereye küçültün.
 - **Çok sayıda biçim.** MP3, FLAC, OGG, WAV, AAC/M4A ve daha fazlası.
 - **Senkron şarkı sözleri.** `.lrc` dosyaları ve gömülü sözler okunur; eksik olanlar [lrclib.net](https://lrclib.net)'ten bulunabilir.
@@ -89,7 +89,7 @@ bu depoda değil; geri kalan her şey standart bir Jellyfin sunucusuyla çalış
 Oxitune internete şunlar için bağlanır; her biri *Ayarlar*'dan kapatılabilir: şarkı sözleri (lrclib.net),
 künye ve kapaklar (iTunes Search API), biyografiler (Wikipedia) ve güncelleme denetimi (GitHub). Aramalar ve
 güncelleme denetimi varsayılan olarak açıktır; bulunan etiketleri dosyalara yazma ve dinlemeleri
-ListenBrainz'e gönderme siz açana kadar kapalıdır. Bir Jellyfin sunucusuna giriş yaparsanız o sunucuyla da konuşur. *Şarkı indir* kullanılırsa yazdığınız şarkı adları ve bağlantılar YouTube'a, Spotify bağlantıları Spotify'a gönderilir. Müzik dosyalarınız bilgisayarınızdan çıkmaz.
+ListenBrainz'e gönderme siz açana kadar kapalıdır. Bir Jellyfin sunucusuna giriş yaparsanız o sunucuyla da konuşur. *Şarkı indir* kullanılırsa yazdığınız şarkı adları ve bağlantılar YouTube'a, Spotify bağlantıları Spotify'a gönderilir; `yt-dlp` güncellemeleri kendi GitHub sayfasından gelir. Müzik dosyalarınız bilgisayarınızdan çıkmaz.
 
 ## Kaynaktan derleme
 

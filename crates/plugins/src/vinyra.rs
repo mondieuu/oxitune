@@ -30,6 +30,7 @@ const SPOTIFY_LIMIT: usize = 100;
 
 const PROGRESS: &str = "OXI-PROG ";
 const SAVED: &str = "OXI-FILE ";
+const YT_DLP_EXE: &str = "yt-dlp.exe";
 
 // ------------------------------------------------------------------ liste
 
@@ -214,6 +215,8 @@ fn parse_spotify(text: &str) -> Option<(&'static str, String)> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tools {
     yt_dlp: PathBuf,
+    /// yt-dlp'nin sürümü, ör. "2026.12.12".
+    pub version: String,
     /// `None`: ffmpeg PATH'te, yt-dlp kendisi bulur.
     ffmpeg: Option<PathBuf>,
 }
@@ -236,6 +239,12 @@ fn runs(program: &Path, arg: &str) -> bool {
     command(program).arg(arg).output().is_ok_and(|o| o.status.success())
 }
 
+/// yt-dlp'nin sürümü; program yoksa ya da çalışmıyorsa `None`.
+fn yt_dlp_version(program: &Path) -> Option<String> {
+    let output = command(program).args(["--ignore-config", "--version"]).output().ok().filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string()).filter(|v| !v.is_empty())
+}
+
 /// Programın aranacağı klasörler: Oxitune'un yanı, kurulu Vinyra, winget.
 fn tool_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
@@ -256,30 +265,97 @@ fn tool_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn find_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
-    dirs.iter().map(|dir| dir.join(name)).find(|path| path.is_file())
-}
-
-/// yt-dlp ve ffmpeg'i bulur; biri eksikse `None`. Programları çalıştırıp
-/// denediğinden arayüz iş parçacığından çağrılmaz.
-pub fn find_tools() -> Option<Tools> {
+/// yt-dlp ve ffmpeg'i bulur; biri eksikse `None`. `own_dir`: Oxitune'un kendi
+/// güncellediği yt-dlp kopyasının klasörü; varsa o kullanılır. Programları
+/// çalıştırıp denediğinden arayüz iş parçacığından çağrılmaz.
+pub fn find_tools(own_dir: &Path) -> Option<Tools> {
     let dirs = tool_dirs();
-    let yt_dlp = find_in(&dirs, "yt-dlp.exe").unwrap_or_else(|| PathBuf::from("yt-dlp"));
-    if !runs(&yt_dlp, "--version") {
-        return None;
-    }
+    // Çalışmayan (yarım kalmış, silinmiş) bir kopya ötekileri gölgelemesin.
+    let copies = [own_dir.to_path_buf()].into_iter().chain(dirs.iter().cloned()).map(|dir| dir.join(YT_DLP_EXE));
+    let (yt_dlp, version) = copies
+        .filter(|path| path.is_file())
+        .chain([PathBuf::from("yt-dlp")])
+        .find_map(|path| yt_dlp_version(&path).map(|version| (path, version)))?;
     // yt-dlp, ffprobe'u ffmpeg'in yanında arar; ikisi bir arada olmalı.
     let ffmpeg = dirs.iter().find(|d| d.join("ffmpeg.exe").is_file() && d.join("ffprobe.exe").is_file());
     let ffmpeg = ffmpeg.map(|dir| dir.join("ffmpeg.exe"));
     if ffmpeg.is_none() && !(runs(Path::new("ffmpeg"), "-version") && runs(Path::new("ffprobe"), "-version")) {
         return None;
     }
-    Some(Tools { yt_dlp, ffmpeg })
+    Some(Tools { yt_dlp, version, ffmpeg })
+}
+
+/// Kendi başına çalışan yt-dlp.exe; pip ya da scoop'un küçük başlatıcısıysa `None`.
+fn standalone(program: &Path) -> Option<PathBuf> {
+    /// Başlatıcılar birkaç yüz KB'tır, asıl program 10 MB'tan büyüktür.
+    const MIN_BYTES: u64 = 5 * 1024 * 1024;
+    let big = |path: &PathBuf| std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() >= MIN_BYTES);
+    if program.components().count() > 1 {
+        return Some(program.to_path_buf()).filter(big);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|dir| dir.join(YT_DLP_EXE)).find(|p| p.is_file()).filter(big)
+}
+
+/// yt-dlp'yi son sürüme getirir ve kullanılacak araçları döndürür; zaten
+/// güncelse `tools` olduğu gibi döner.
+///
+/// Vinyra'nın ya da winget'in dosyasına dokunulmaz: program `own_dir` içine
+/// kopyalanır, kopya yt-dlp'nin kendi güncelleyicisiyle yenilenir (indirileni
+/// sağlama toplamıyla o doğrular) ve ancak çalıştığı görülürse eskisinin yerine geçer.
+pub fn update_yt_dlp(tools: &Tools, own_dir: &Path) -> Result<Tools, String> {
+    let body = net::get_text("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest", &[])?.unwrap_or_default();
+    let latest = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["tag_name"].as_str().map(str::to_string));
+    let latest = latest.ok_or(tr("The latest yt-dlp version could not be read", "yt-dlp'nin son sürümü öğrenilemedi"))?;
+    if !crate::update::is_newer(&latest, &tools.version) {
+        return Ok(tools.clone());
+    }
+    refresh_copy(tools, own_dir)
+}
+
+fn refresh_copy(tools: &Tools, own_dir: &Path) -> Result<Tools, String> {
+    let source = standalone(&tools.yt_dlp).ok_or(tr(
+        "This yt-dlp was installed by another package manager; update it there.",
+        "Bu yt-dlp başka bir paket yöneticisiyle kurulmuş; oradan güncelle.",
+    ))?;
+    let write_error = |e: std::io::Error| trf!("Could not write the file: {e}", "Dosya yazılamadı: {e}");
+    std::fs::create_dir_all(own_dir).map_err(write_error)?;
+    let fresh = own_dir.join("yt-dlp.new.exe");
+    let result = (|| {
+        std::fs::copy(&source, &fresh).map_err(write_error)?;
+        let output = command(&fresh).args(["--ignore-config", "--update"]).output().map_err(write_error)?;
+        if !output.status.success() {
+            return Err(error_line(&String::from_utf8_lossy(&output.stderr)));
+        }
+        let broken = tr("The updated yt-dlp does not run", "Güncellenen yt-dlp çalışmıyor");
+        let version = yt_dlp_version(&fresh).ok_or(broken)?;
+        let own = own_dir.join(YT_DLP_EXE);
+        replace(&fresh, &own).map_err(write_error)?;
+        Ok(Tools { yt_dlp: own, version, ffmpeg: tools.ffmpeg.clone() })
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&fresh);
+    }
+    result
+}
+
+/// Dosyayı yerine koyar; antivirüs yeni programı kısa süre kilitleyebildiğinden birkaç kez dener.
+fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(_) if tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Eksik araçları Windows'un paket yöneticisi winget ile kurar. Yalnızca
 /// kullanıcı isteyince çağrılır; `report` ilerleme yazılarını alır.
-pub fn install_tools(report: &dyn Fn(String)) -> Result<Tools, String> {
+pub fn install_tools(own_dir: &Path, report: &dyn Fn(String)) -> Result<Tools, String> {
     if !runs(Path::new("winget"), "--version") {
         return Err(tr(
             "Windows' package manager (winget) was not found. Install “App Installer” from the Microsoft Store and try again.",
@@ -301,7 +377,7 @@ pub fn install_tools(report: &dyn Fn(String)) -> Result<Tools, String> {
             .output()
             .map_err(|e| trf!("winget could not be started: {e}", "winget çalıştırılamadı: {e}"))?;
     }
-    find_tools().ok_or_else(|| {
+    find_tools(own_dir).ok_or_else(|| {
         tr(
             "yt-dlp or FFmpeg could not be installed. Try again, or install the Vinyra app.",
             "yt-dlp ya da FFmpeg kurulamadı. Yeniden dene ya da Vinyra uygulamasını kur.",
@@ -1005,7 +1081,7 @@ mod tests {
     #[ignore = "yt-dlp ve ffmpeg gerekir"]
     fn downloads_and_converts_with_the_real_tools() {
         use std::io::Write;
-        let tools = find_tools().expect("yt-dlp ve ffmpeg bulunamadı");
+        let tools = find_tools(Path::new("yok")).expect("yt-dlp ve ffmpeg bulunamadı");
         // 8 saniyelik 8 kHz mono 16 bit sessiz olmayan WAV.
         let samples: Vec<u8> = (0..64_000).flat_map(|i| (((i as f32 * 0.3).sin() * 8000.0) as i16).to_le_bytes()).collect();
         let mut wav = b"RIFF".to_vec();
@@ -1051,7 +1127,7 @@ mod tests {
     #[test]
     #[ignore = "internet ve yt-dlp gerekir"]
     fn finds_songs_online() {
-        let tools = find_tools().expect("yt-dlp ve ffmpeg bulunamadı");
+        let tools = find_tools(Path::new("yok")).expect("yt-dlp ve ffmpeg bulunamadı");
         let temp = std::env::temp_dir().join(format!("oxitune-vinyra-arama-{}", std::process::id()));
         let found = resolve(&tools, &line("kevin macleod carefree"), true, &temp);
         std::fs::remove_dir_all(&temp).ok();
@@ -1062,12 +1138,62 @@ mod tests {
     }
 
     #[test]
+    fn launchers_of_other_package_managers_are_not_copied() {
+        let dir = std::env::temp_dir().join(format!("oxitune-ytdlp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (small, big) = (dir.join("kucuk.exe"), dir.join("buyuk.exe"));
+        std::fs::write(&small, b"MZ").unwrap();
+        std::fs::File::create(&big).unwrap().set_len(6 * 1024 * 1024).unwrap();
+        assert_eq!((standalone(&small), standalone(&big)), (None, Some(big.clone())));
+        // Çalışmayan bir kopya ne kullanılır ne de geride dosya bırakır.
+        assert_eq!(yt_dlp_version(&big), None);
+        let own = dir.join("tools");
+        let tools = |yt_dlp: &PathBuf| Tools { yt_dlp: yt_dlp.clone(), version: "2020.01.01".into(), ffmpeg: None };
+        assert!(refresh_copy(&tools(&small), &own).is_err());
+        assert!(refresh_copy(&tools(&big), &own).is_err());
+        let left = std::fs::read_dir(&own).unwrap().count();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(left, 0);
+    }
+
+    /// Eski bir yt-dlp kopyasını gerçekten günceller (GitHub'dan ~50 MB indirir).
+    #[test]
+    #[ignore = "internet ve yt-dlp gerekir"]
+    fn an_old_yt_dlp_is_updated_without_touching_the_original() {
+        let dir = std::env::temp_dir().join(format!("oxitune-ytdlp-eski-{}", std::process::id()));
+        let own = dir.join("tools");
+        std::fs::create_dir_all(&dir).unwrap();
+        let found = find_tools(&own).expect("yt-dlp ve ffmpeg bulunamadı");
+        // Zaten güncel olan sürüm kopyalanmaz.
+        assert_eq!(update_yt_dlp(&Tools { version: "9999.01.01".into(), ..found.clone() }, &own).unwrap().yt_dlp, found.yt_dlp);
+        assert!(!own.exists());
+
+        let body = net::get_text("https://api.github.com/repos/yt-dlp/yt-dlp/releases", &[("per_page", "2")]).unwrap().unwrap();
+        let previous = serde_json::from_str::<Value>(&body).unwrap()[1]["tag_name"].as_str().unwrap().to_string();
+        let old = dir.join("eski.exe");
+        std::fs::copy(&found.yt_dlp, &old).unwrap();
+        assert!(command(&old).args(["--ignore-config", "--update-to", &format!("stable@{previous}")]).output().unwrap().status.success());
+        let old_tools = Tools { yt_dlp: old.clone(), version: yt_dlp_version(&old).unwrap(), ffmpeg: found.ffmpeg.clone() };
+        assert_eq!(old_tools.version, previous);
+
+        let updated = update_yt_dlp(&old_tools, &own).unwrap();
+        assert!(crate::update::is_newer(&updated.version, &previous), "{} → {}", previous, updated.version);
+        assert_eq!(updated.yt_dlp, own.join(YT_DLP_EXE));
+        assert_eq!(yt_dlp_version(&old).as_deref(), Some(previous.as_str()), "özgün dosya değişmemeli");
+        // Bundan sonra Oxitune'un kendi kopyası bulunur ve o da güncellenebilir.
+        assert_eq!(find_tools(&own), Some(updated.clone()));
+        assert_eq!(update_yt_dlp(&updated, &own), Ok(updated));
+        assert!(!own.join("yt-dlp.new.exe").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn existing_files_are_never_downloaded_again() {
         let dir = std::env::temp_dir().join(format!("oxitune-vinyra-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Benim Şarkım.mp3"), b"kullanicinin dosyasi").unwrap();
         // Araç yolu geçersiz: dosya varsa hiçbir program çalıştırılmamalı.
-        let tools = Tools { yt_dlp: dir.join("yok.exe"), ffmpeg: None };
+        let tools = Tools { yt_dlp: dir.join("yok.exe"), version: String::new(), ffmpeg: None };
         let options = Options { folder: dir.clone(), temp: dir.join("tmp"), format: Format::Mp3, uncensored: true };
         let events = std::sync::Mutex::new(Vec::new());
         let result = run(&tools, &options, "benim şarkım\nbenim şarkım mp3", &AtomicBool::new(false), &|e| events.lock().unwrap().push(e));

@@ -11,8 +11,12 @@ use oxitune_core::{tr, trf};
 use oxitune_plugins::vinyra::{self, Event, Format, Options, Row, Status, Tools};
 
 use super::phone::draw::Slide;
-use super::{App, BgMsg};
+use super::{unix_now, App, BgMsg};
 use crate::state::{music_dir, VinyraSettings};
+
+/// yt-dlp'nin güncelliğine bu aralıkla bakılır: YouTube sık değişir, eski
+/// sürüm bir süre sonra indiremez hâle gelir.
+const TOOLS_CHECK_SECS: u64 = 24 * 60 * 60;
 
 /// yt-dlp ve FFmpeg'in durumu.
 #[derive(Clone, PartialEq, Default)]
@@ -33,6 +37,8 @@ pub struct VinyraState {
     window: bool,
     pub settings: VinyraSettings,
     pub tools: ToolState,
+    /// yt-dlp güncelleniyor; bitene kadar indirme başlamaz.
+    pub updating: bool,
     /// Yazılan şarkı listesi.
     pub text: String,
     pub running: bool,
@@ -48,6 +54,8 @@ pub enum VinyraMsg {
     Tools(Option<Tools>),
     Installing(String),
     Installed(Result<Tools, String>),
+    /// yt-dlp güncellemesinin sonucu. `manual`: kullanıcı istedi, sonuç her durumda gösterilir.
+    Updated { manual: bool, result: Result<Tools, String> },
     Event(Event),
     Finished(Result<(), String>),
 }
@@ -68,6 +76,15 @@ impl VinyraState {
 
     pub fn folder(&self) -> PathBuf {
         self.settings.folder.clone().unwrap_or_else(|| music_dir().join("Vinyra"))
+    }
+
+    /// Kullanılan yt-dlp'nin sürümü ya da "güncelleniyor" yazısı.
+    pub fn yt_dlp_text(&self) -> String {
+        match &self.tools {
+            _ if self.updating => tr("Updating…", "Güncelleniyor…").into(),
+            ToolState::Ready(tools) => tools.version.clone(),
+            _ => String::new(),
+        }
     }
 
     pub fn stopping(&self) -> bool {
@@ -148,8 +165,9 @@ impl App {
         } else {
             self.vinyra.window = true;
         }
-        if matches!(self.vinyra.tools, ToolState::Unknown | ToolState::Missing) {
-            self.check_vinyra_tools();
+        match self.vinyra.tools {
+            ToolState::Unknown | ToolState::Missing => self.check_vinyra_tools(),
+            _ => self.auto_update_yt_dlp(),
         }
     }
 
@@ -171,15 +189,65 @@ impl App {
 
     fn check_vinyra_tools(&mut self) {
         self.vinyra.tools = ToolState::Checking;
-        self.vinyra_job(|report| report(VinyraMsg::Tools(vinyra::find_tools())));
+        let own = self.own_tools_dir();
+        self.vinyra_job(move |report| report(VinyraMsg::Tools(vinyra::find_tools(&own))));
+    }
+
+    /// Oxitune'un kendi güncellediği yt-dlp kopyasının klasörü.
+    fn own_tools_dir(&self) -> PathBuf {
+        self.data_dir.join("tools")
+    }
+
+    /// Günde en çok bir kez, indirme ekranı açılınca çağrılır. Ayarlardan
+    /// "Güncellemeleri otomatik denetle" kapatıldıysa yalnızca elle güncellenir.
+    fn auto_update_yt_dlp(&mut self) {
+        let age = unix_now().saturating_sub(self.vinyra.settings.tools_checked);
+        if self.auto_update_check && age >= TOOLS_CHECK_SECS {
+            self.update_yt_dlp(false);
+        }
+    }
+
+    pub(super) fn update_yt_dlp(&mut self, manual: bool) {
+        let ToolState::Ready(tools) = self.vinyra.tools.clone() else { return };
+        // Çalışan programın dosyası değiştirilemez; indirme bitince denenir.
+        if self.vinyra.updating || self.vinyra.running {
+            return;
+        }
+        self.vinyra.updating = true;
+        let own = self.own_tools_dir();
+        self.vinyra_job(move |report| {
+            report(VinyraMsg::Updated { manual, result: vinyra::update_yt_dlp(&tools, &own) });
+        });
+    }
+
+    fn yt_dlp_updated(&mut self, manual: bool, result: Result<Tools, String>) {
+        self.vinyra.updating = false;
+        match result {
+            Ok(tools) => {
+                let changed = matches!(&self.vinyra.tools, ToolState::Ready(old) if old.version != tools.version);
+                let version = tools.version.clone();
+                self.vinyra.tools = ToolState::Ready(tools);
+                self.vinyra.settings.tools_checked = unix_now();
+                self.touched = true;
+                if changed {
+                    self.notify(trf!("yt-dlp updated: {version}", "yt-dlp güncellendi: {version}"));
+                } else if manual {
+                    self.notify(tr("yt-dlp is up to date", "yt-dlp güncel"));
+                }
+            }
+            // Kendiliğinden denetim sessizce başarısız olabilir (ağ yok); bir sonraki açılışta yine denenir.
+            Err(e) if manual => self.notify(trf!("yt-dlp could not be updated: {e}", "yt-dlp güncellenemedi: {e}")),
+            Err(_) => {}
+        }
     }
 
     /// Eksik araçları winget ile kurar; yalnızca düğmeye basılınca çağrılır.
     pub(super) fn install_vinyra_tools(&mut self) {
         self.vinyra.error.clear();
         self.vinyra.tools = ToolState::Installing(tr("Starting…", "Başlıyor…").into());
-        self.vinyra_job(|report| {
-            let result = vinyra::install_tools(&|text| report(VinyraMsg::Installing(text)));
+        let own = self.own_tools_dir();
+        self.vinyra_job(move |report| {
+            let result = vinyra::install_tools(&own, &|text| report(VinyraMsg::Installing(text)));
             report(VinyraMsg::Installed(result));
         });
     }
@@ -210,7 +278,7 @@ impl App {
 
     /// İndirmeyi başlatabilir miyiz?
     pub(super) fn vinyra_ready(&self) -> bool {
-        !self.vinyra.running && matches!(self.vinyra.tools, ToolState::Ready(_)) && vinyra::count_lines(&self.vinyra.text) > 0
+        !self.vinyra.running && !self.vinyra.updating && matches!(self.vinyra.tools, ToolState::Ready(_)) && vinyra::count_lines(&self.vinyra.text) > 0
     }
 
     pub(super) fn start_vinyra(&mut self) {
@@ -230,7 +298,7 @@ impl App {
 
     fn run_vinyra(&mut self, text: String) {
         let ToolState::Ready(tools) = self.vinyra.tools.clone() else { return };
-        if self.vinyra.running || text.is_empty() {
+        if self.vinyra.running || self.vinyra.updating || text.is_empty() {
             return;
         }
         let options = Options {
@@ -257,7 +325,11 @@ impl App {
 
     pub(super) fn on_vinyra(&mut self, msg: VinyraMsg) {
         match msg {
-            VinyraMsg::Tools(Some(tools)) => self.vinyra.tools = ToolState::Ready(tools),
+            VinyraMsg::Tools(Some(tools)) => {
+                self.vinyra.tools = ToolState::Ready(tools);
+                self.auto_update_yt_dlp();
+            }
+            VinyraMsg::Updated { manual, result } => self.yt_dlp_updated(manual, result),
             VinyraMsg::Tools(None) => self.vinyra.tools = ToolState::Missing,
             VinyraMsg::Installing(text) => self.vinyra.tools = ToolState::Installing(text),
             VinyraMsg::Installed(Ok(tools)) => self.vinyra.tools = ToolState::Ready(tools),
@@ -299,6 +371,11 @@ impl App {
                 self.library.add_folder(folder);
             }
             self.watch_at = None;
+        }
+        if counts.failed > 0 && counts.done == 0 {
+            // Hiçbiri inemediyse neden çoğunlukla eskimiş yt-dlp'dir; bekleme süresi dolmadan bakılır.
+            self.vinyra.settings.tools_checked = 0;
+            self.auto_update_yt_dlp();
         }
         if !self.vinyra_open() {
             let summary = self.vinyra.summary();
@@ -361,6 +438,13 @@ impl App {
                 }
                 ui.label(RichText::new(self.vinyra.folder().display().to_string()).weak());
             });
+            ui.horizontal(|ui| {
+                let update = egui::Button::new(tr("Update yt-dlp", "yt-dlp'yi güncelle"));
+                if ui.add_enabled(!self.vinyra.updating, update).clicked() {
+                    self.update_yt_dlp(true);
+                }
+                ui.label(RichText::new(self.vinyra.yt_dlp_text()).weak());
+            });
         });
         ui.horizontal(|ui| {
             if running {
@@ -374,7 +458,10 @@ impl App {
                 if start.clicked() {
                     self.start_vinyra();
                 }
-                if self.vinyra.counts().failed > 0 && ui.button(tr("Try the failed ones again", "İnemeyenleri yeniden dene")).clicked() {
+                if self.vinyra.updating {
+                    ui.spinner();
+                    ui.label(updating_text());
+                } else if self.vinyra.counts().failed > 0 && ui.button(tr("Try the failed ones again", "İnemeyenleri yeniden dene")).clicked() {
                     self.retry_vinyra();
                 }
             }
@@ -417,6 +504,10 @@ pub fn example_text() -> &'static str {
     )
 }
 
+pub fn updating_text() -> &'static str {
+    tr("Updating yt-dlp; you can download in a moment.", "yt-dlp güncelleniyor; birazdan indirebilirsin.")
+}
+
 pub fn tools_text() -> &'static str {
     tr(
         "Downloading needs two free programs that do not come with Oxitune: yt-dlp and FFmpeg. They can be installed now with Windows' own package manager.",
@@ -431,6 +522,14 @@ mod tests {
     fn state(statuses: &[Status]) -> VinyraState {
         let row = |status: &Status| Row { title: "x".into(), line: "x mp3".into(), status: status.clone() };
         VinyraState { rows: statuses.iter().map(row).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn the_yt_dlp_row_shows_the_state() {
+        let mut s = state(&[]);
+        assert_eq!(s.yt_dlp_text(), "");
+        s.updating = true;
+        assert_eq!(s.yt_dlp_text(), "Updating…");
     }
 
     #[test]

@@ -30,11 +30,13 @@ pub struct VinyraSettings {
     pub format: oxitune_plugins::vinyra::Format,
     /// Sansürsüz (explicit) sürümü tercih et.
     pub uncensored: bool,
+    /// yt-dlp'nin güncelliğine en son bakıldığı an (Unix saniyesi).
+    pub tools_checked: u64,
 }
 
 impl Default for VinyraSettings {
     fn default() -> Self {
-        VinyraSettings { folder: None, format: Default::default(), uncensored: true }
+        VinyraSettings { folder: None, format: Default::default(), uncensored: true, tools_checked: 0 }
     }
 }
 

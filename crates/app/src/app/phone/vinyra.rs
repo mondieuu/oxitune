@@ -7,7 +7,7 @@ use oxitune_plugins::vinyra::{Format, Status};
 use super::draw::*;
 use super::pages::{Item, Settings};
 use super::screens::{column, visible, SIDE};
-use crate::app::vinyra::{example_text, help_text, status_text, tools_text, ToolState};
+use crate::app::vinyra::{example_text, help_text, status_text, tools_text, updating_text, ToolState};
 use crate::app::App;
 
 const WIDTH: f32 = 640.0;
@@ -85,6 +85,10 @@ impl App {
             }
         }
         y += 48.0;
+        if self.vinyra.updating {
+            y += 14.0;
+            y += paragraph(ui, pos2(cx, y), updating_text(), 13.0, Weight::Regular, secondary(), width);
+        }
         if !self.vinyra.error.is_empty() {
             y += 14.0;
             y += paragraph(ui, pos2(cx, y), &self.vinyra.error, 15.0, Weight::Regular, ACCENT, width);
@@ -125,13 +129,16 @@ impl App {
             self.vinyra.settings.format = Format::ALL[i];
         }
         let folder = self.vinyra.folder().display().to_string();
+        let yt_dlp = self.vinyra.yt_dlp_text();
         let items = [
             Item::check(tr("Prefer the uncensored version", "Sansürsüz sürümü tercih et"), self.vinyra.settings.uncensored),
             Item { title: tr("Folder", "Klasör"), value: &folder, tappable: true, ..Default::default() },
+            Item { title: tr("Update yt-dlp", "yt-dlp'yi güncelle"), value: &yt_dlp, tappable: !self.vinyra.updating, ..Default::default() },
         ];
         match s.group(tr("Options", "Seçenekler"), &items) {
             Some(0) => self.vinyra.settings.uncensored = !self.vinyra.settings.uncensored,
-            Some(_) => self.pick_vinyra_folder(),
+            Some(1) => self.pick_vinyra_folder(),
+            Some(_) => self.update_yt_dlp(true),
             None => {}
         }
         s.note(tr(
@@ -144,7 +151,7 @@ impl App {
     fn vinyra_rows(&mut self, ui: &Ui, x0: f32, x1: f32, top: f32) -> f32 {
         let width = x1 - x0;
         let mut y = text(ui, pos2(x0, top), Align2::LEFT_TOP, &self.vinyra.summary(), 15.0, Weight::Semi, WHITE, width - 130.0).bottom();
-        if !self.vinyra.running && self.vinyra.rows.iter().any(|r| matches!(r.status, Status::Failed(_) | Status::Cancelled)) {
+        if !self.vinyra.running && !self.vinyra.updating && self.vinyra.rows.iter().any(|r| matches!(r.status, Status::Failed(_) | Status::Cancelled)) {
             let label = tr("Try again", "Yeniden dene");
             if link(ui, Id::new("vinyra-retry"), pos2(x1, top), Align2::RIGHT_TOP, label, 15.0, Weight::Regular, ACCENT) {
                 self.retry_vinyra();
