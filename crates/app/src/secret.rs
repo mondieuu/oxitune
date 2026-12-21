@@ -75,7 +75,9 @@ mod tests {
     #[test]
     fn round_trip() {
         let sealed = seal("belirteç-123").unwrap();
-        assert!(!sealed.contains("123"));
+        // Çıktı onaltılık yazıldığından açık metin de o biçimde aranır.
+        let plain: String = "belirteç-123".bytes().map(|b| format!("{b:02x}")).collect();
+        assert!(!sealed.contains(&plain));
         assert_eq!(open(&sealed).as_deref(), Some("belirteç-123"));
         assert_eq!(open("zz"), None);
         assert_eq!(open("abc"), None);
