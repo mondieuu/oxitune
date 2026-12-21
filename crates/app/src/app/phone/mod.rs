@@ -5,6 +5,7 @@
 pub mod draw;
 mod pages;
 mod screens;
+mod vinyra;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -695,6 +696,8 @@ impl App {
             self.phone.now.set(false, &ctx);
         } else if self.upload.slide.is_open() {
             self.close_upload();
+        } else if self.vinyra.slide.is_open() {
+            self.close_vinyra();
         } else if self.phone.adder.is_open() {
             self.phone.adder_query.clear();
             if self.phone.adder_pick.take().is_none() {

@@ -51,6 +51,7 @@ Oxitune starts in Turkish. To switch to English, click the gear and pick **Engli
 - **Queue.** *Play next*, *Add to queue*, and an *Up next* list you can reorder.
 - **Artists, albums, discs.** Browse by artist; multi-disc albums and compilations stay together.
 - **Your library stays current.** Folders are checked every two minutes for new and deleted files. Edit the tags of your own files, and import or export M3U playlists.
+- **Download songs (Vinyra).** Type a list of songs, open a TXT file or paste a YouTube or Spotify playlist link; [Vinyra](https://github.com/mondieuu/vinyra)'s engine finds each song on YouTube and saves it as MP3, M4A, FLAC or WAV, with tags and cover art, straight into your library. It needs `yt-dlp` and FFmpeg, which are not part of Oxitune: they are found if installed, or installed with winget when you ask. Only download what you have the right to.
 - **Sleep timer, tray and mini player.** Stop the music after a while or at the end of the song, keep playing from the notification area, or shrink Oxitune to a small always-on-top window.
 - **Lots of formats.** MP3, FLAC, OGG/Vorbis, WAV, AAC/M4A and more (via Symphonia).
 - **Synced lyrics.** Reads `.lrc` files and embedded lyrics, and can fetch missing ones from [lrclib.net](https://lrclib.net).
@@ -123,7 +124,7 @@ That service is not part of this repository yet; everything else works with a st
 Oxitune talks to the internet for these things, each of which can be turned off in *Settings*: lyrics
 ([lrclib.net](https://lrclib.net)), track metadata and cover art (iTunes Search API), artist biographies
 (Wikipedia) and update checks (GitHub). Lookups and the update check are on by default; writing found tags
-into your files and sending listens to ListenBrainz are off until you turn them on. If you sign in to a Jellyfin server, Oxitune also talks to that server. Your music files never leave your PC.
+into your files and sending listens to ListenBrainz are off until you turn them on. If you sign in to a Jellyfin server, Oxitune also talks to that server. If you use *Download songs*, the song names and links you enter are sent to YouTube, and Spotify links to Spotify. Your music files never leave your PC.
 
 ## Build from source
 

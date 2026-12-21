@@ -106,6 +106,7 @@ impl App {
         let settings = self.phone.settings.progress(&ctx);
         let adder = self.phone.adder.progress(&ctx);
         let upload = self.upload.slide.progress(&ctx);
+        let vinyra = self.vinyra.slide.progress(&ctx);
         let w = full.width();
         let under = |ui: &Ui, rect: Rect, t: f32| {
             if t > 0.0 {
@@ -113,7 +114,7 @@ impl App {
             }
         };
 
-        if adder < 1.0 && upload < 1.0 {
+        if adder < 1.0 && upload < 1.0 && vinyra < 1.0 {
             if detail < 1.0 && settings < 1.0 {
                 let shift = detail.max(settings) * w / 4.0;
                 let mut home = page(ui, "home", full.translate(vec2(-shift.round(), 0.0)));
@@ -136,6 +137,10 @@ impl App {
         if upload > 0.0 {
             let mut page = page(ui, "upload", full.translate(vec2(0.0, ((1.0 - upload) * full.height()).round())));
             self.upload_screen(&mut page);
+        }
+        if vinyra > 0.0 {
+            let mut page = page(ui, "vinyra", full.translate(vec2(0.0, ((1.0 - vinyra) * full.height()).round())));
+            self.vinyra_screen(&mut page);
         }
     }
 
@@ -249,7 +254,7 @@ impl App {
         column(ui, salt, HOME_W, |ui, x0, x1, top| {
             let mut y = top + 28.0;
             let title = tr("My Music", "Müziğim");
-            let title = text(ui, pos2(x0, y), Align2::LEFT_TOP, title, 34.0, Weight::Bold, WHITE, x1 - x0 - 50.0);
+            let title = text(ui, pos2(x0, y), Align2::LEFT_TOP, title, 34.0, Weight::Bold, WHITE, x1 - x0 - 94.0);
             let gear = pos2(x1 - 17.0, title.center().y + 2.0);
             let response = tap(ui, Id::new("phone-settings"), Rect::from_center_size(gear, vec2(34.0, 34.0)));
             let scale = bounce(ui, &response, 0.9);
@@ -258,6 +263,17 @@ impl App {
             if response.on_hover_text(tr("Settings", "Ayarlar")).clicked() {
                 self.phone.visit += 1;
                 self.phone.settings.set(true, ui.ctx());
+            }
+            let get = gear - vec2(44.0, 0.0);
+            let response = tap(ui, Id::new("phone-vinyra"), Rect::from_center_size(get, vec2(34.0, 34.0)));
+            let scale = bounce(ui, &response, 0.9);
+            ui.painter().circle_filled(get, 17.0 * scale, if response.hovered() { alpha(WHITE, 48) } else { ELEVATED2 });
+            icon_scaled(ui, Icon::Download, get, 20.0, ACCENT, scale);
+            if self.vinyra.running {
+                spinner(ui, get, 38.0, 2.0, ACCENT);
+            }
+            if response.on_hover_text(tr("Download songs (Vinyra)", "Şarkı indir (Vinyra)")).clicked() {
+                self.open_vinyra();
             }
             y = title.bottom() + 10.0;
 

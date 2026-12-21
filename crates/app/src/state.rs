@@ -21,6 +21,23 @@ pub enum VisMode {
     Waveform,
 }
 
+/// Şarkı indirme ekranının hatırlanan seçimleri.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VinyraSettings {
+    /// Kayıt klasörü; seçilmediyse Müzik\Vinyra.
+    pub folder: Option<PathBuf>,
+    pub format: oxitune_plugins::vinyra::Format,
+    /// Sansürsüz (explicit) sürümü tercih et.
+    pub uncensored: bool,
+}
+
+impl Default for VinyraSettings {
+    fn default() -> Self {
+        VinyraSettings { folder: None, format: Default::default(), uncensored: true }
+    }
+}
+
 /// Kapanırken çalan parça; açılışta kaldığı yerden sürdürmek için.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -87,6 +104,8 @@ pub struct SavedState {
     pub listenbrainz: String,
     /// Pencere kapatılınca bildirim alanında çalışmayı sürdür.
     pub close_to_tray: bool,
+    /// Şarkı indirme (Vinyra) ayarları.
+    pub vinyra: VinyraSettings,
 }
 
 impl Default for SavedState {
@@ -124,8 +143,29 @@ impl Default for SavedState {
             stats: Stats::default(),
             listenbrainz: String::new(),
             close_to_tray: false,
+            vinyra: VinyraSettings::default(),
         }
     }
+}
+
+/// Windows'un Müzik klasörü (başka diske ya da OneDrive'a taşınmış olabilir).
+pub fn music_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{FOLDERID_Music, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+        // SAFETY: dönen yazıyı Windows ayırır; kopyalandıktan sonra serbest bırakılır.
+        unsafe {
+            if let Ok(path) = SHGetKnownFolderPath(&FOLDERID_Music, KF_FLAG_DEFAULT, None) {
+                let text = path.to_string();
+                CoTaskMemFree(Some(path.0 as *const _));
+                if let Some(text) = text.ok().filter(|t| !t.is_empty()) {
+                    return PathBuf::from(text);
+                }
+            }
+        }
+    }
+    std::env::var_os("USERPROFILE").map_or_else(|| PathBuf::from("."), PathBuf::from).join("Music")
 }
 
 /// Windows Türkçeyse Türkçe, değilse İngilizce.

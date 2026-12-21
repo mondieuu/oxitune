@@ -28,6 +28,7 @@ mod phone;
 mod server;
 mod settings;
 mod upload;
+mod vinyra;
 
 pub use phone::list_cover;
 use phone::QUEUE;
@@ -90,6 +91,7 @@ enum BgMsg {
     UpdateDownloaded(Result<PathBuf, String>),
     Server(server::ServerMsg),
     Upload(u64, upload::UploadMsg),
+    Vinyra(vinyra::VinyraMsg),
     /// Arka plandaki bir işin kullanıcıya gösterilecek hatası.
     Note(String),
     /// Klasör izleme: yeni bulunan parçalar ve artık bulunmayan dosyalar.
@@ -172,6 +174,8 @@ pub struct App {
     /// Jellyfin sunucusu: oturum ve süren işler.
     server: server::ServerState,
     upload: upload::UploadState,
+    /// Şarkı indirme (Vinyra).
+    vinyra: vinyra::VinyraState,
     /// Telefon görünümünün durumu ve çalma sırası.
     phone: phone::PhoneState,
     queue: Queue,
@@ -328,6 +332,7 @@ impl App {
             chain: chain_handle,
             server: server::ServerState::start(&saved, data_dir.clone(), tx.clone(), cc.egui_ctx.clone()),
             upload: Default::default(),
+            vinyra: vinyra::VinyraState::new(saved.vinyra),
             phone: phone::PhoneState::new(saved.local_only),
             queue: Queue::default(),
             lang: saved.lang,
@@ -483,6 +488,7 @@ impl App {
             device_id: self.server.device_id.clone(),
             stats: self.stats.clone(),
             close_to_tray: self.close_to_tray,
+            vinyra: self.vinyra.settings.clone(),
             listenbrainz: self.listenbrainz.clone(),
             crossfade_secs: self.crossfade_secs,
             normalize: self.normalize,
@@ -602,6 +608,7 @@ impl App {
                 BgMsg::Update { manual, result } => self.on_update_checked(manual, result),
                 BgMsg::Server(msg) => self.on_server(msg),
                 BgMsg::Upload(run, msg) => self.on_upload(run, msg),
+                BgMsg::Vinyra(msg) => self.on_vinyra(msg),
                 BgMsg::Note(text) => self.status = text,
                 BgMsg::Watched { tracks, gone } => {
                     self.watching = false;
@@ -1807,7 +1814,11 @@ impl App {
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
-            if self.is_phone() && self.upload.slide.is_open() && self.upload.stage == upload::Stage::Pick {
+            let list = dropped.iter().find(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))).cloned();
+            if let Some(list) = list.filter(|_| self.vinyra_open()) {
+                // İndirme ekranına bırakılan TXT, şarkı listesidir.
+                self.load_vinyra_list(&list);
+            } else if self.is_phone() && self.upload.slide.is_open() && self.upload.stage == upload::Stage::Pick {
                 // Yükleme ekranına bırakılan dosya yüklenir.
                 self.send_upload(dropped[0].clone());
             } else {
@@ -1913,6 +1924,10 @@ impl App {
                 if ui.button(tr("Add folder…", "Klasör ekle…")).clicked() {
                     ui.close_menu();
                     self.pick_folder_to_playlist();
+                }
+                if ui.button(tr("Download songs (Vinyra)…", "Şarkı indir (Vinyra)…")).clicked() {
+                    ui.close_menu();
+                    self.open_vinyra();
                 }
                 ui.separator();
                 if ui.button(tr("New playlist", "Yeni çalma listesi")).clicked() {
@@ -3006,6 +3021,9 @@ impl eframe::App for App {
         self.settings_open = settings_open;
         self.ui_confirm_delete(ctx);
         self.ui_tag_editor(ctx);
+        if !self.is_phone() && !self.mini {
+            self.ui_vinyra_window(ctx);
+        }
 
         let mut plugins_open = self.show_plugins;
         egui::Window::new(tr("Installed plugins", "Yüklü eklentiler"))

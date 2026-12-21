@@ -7,6 +7,7 @@
 //! * [`jellyfin`] — kullanıcının Jellyfin sunucusundaki kitaplık ve çalma listeleri
 //! * [`upload`] — bu bilgisayardaki bir şarkıyı sunucunun kitaplığına yükler
 //! * [`scrobble`] — dinlemeleri ListenBrainz'e bildirir (isteğe bağlı)
+//! * [`vinyra`] — şarkı listesini ya da çalma listesini YouTube'da bulup indirir (yt-dlp ile)
 //! * [`update`] — GitHub sürümlerinden güncelleme denetimi ve doğrulamalı indirme
 
 pub mod biography;
@@ -19,6 +20,7 @@ pub mod scrobble;
 pub mod spectrum;
 pub mod update;
 pub mod upload;
+pub mod vinyra;
 
 pub use biography::Biography;
 pub use eq::{preset_label, Equalizer, EqSettings, BAND_FREQUENCIES, MAX_GAIN_DB, PRESETS};

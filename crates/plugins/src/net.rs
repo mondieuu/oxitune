@@ -65,6 +65,14 @@ pub fn get_text(url: &str, query: &[(&str, &str)]) -> Result<Option<String>, Str
     }
 }
 
+/// Tarayıcılar için hazırlanmış bir sayfayı indirir; bazı siteler tanımadığı
+/// istemcilere farklı sayfa gönderir.
+pub(crate) fn get_page(url: &str) -> Result<String, String> {
+    let request = agent(TIMEOUT)?.get(url).set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+    let response = request.call().map_err(|e| trf!("Request failed: {e}", "İstek başarısız: {e}"))?;
+    response.into_string().map_err(|e| trf!("Could not read the response: {e}", "Yanıt okunamadı: {e}"))
+}
+
 /// En fazla `max_bytes` büyüklüğünde ikili içerik indirir.
 pub fn get_bytes(url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
     let response =

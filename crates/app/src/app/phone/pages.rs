@@ -20,24 +20,24 @@ const SHEET_W: f32 = 560.0;
 const SHEET_ROW: f32 = 50.0;
 
 /// Ayar gruplarını yukarıdan aşağıya dizer.
-struct Settings<'a> {
-    ui: &'a Ui,
-    x0: f32,
-    x1: f32,
-    y: f32,
+pub(super) struct Settings<'a> {
+    pub ui: &'a Ui,
+    pub x0: f32,
+    pub x1: f32,
+    pub y: f32,
 }
 
 #[derive(Default)]
-struct Item<'a> {
-    title: &'a str,
-    value: &'a str,
-    checked: bool,
-    accent: bool,
-    tappable: bool,
+pub(super) struct Item<'a> {
+    pub title: &'a str,
+    pub value: &'a str,
+    pub checked: bool,
+    pub accent: bool,
+    pub tappable: bool,
 }
 
 impl<'a> Item<'a> {
-    fn check(title: &'a str, checked: bool) -> Self {
+    pub fn check(title: &'a str, checked: bool) -> Self {
         Item { title, checked, tappable: true, ..Default::default() }
     }
 
@@ -52,7 +52,7 @@ impl<'a> Item<'a> {
 
 impl Settings<'_> {
     /// Bir grup çizer; tıklanan satırın sırasını döndürür.
-    fn group(&mut self, title: &str, items: &[Item]) -> Option<usize> {
+    pub fn group(&mut self, title: &str, items: &[Item]) -> Option<usize> {
         const H: f32 = 50.0;
         self.y += 26.0;
         let at = pos2(self.x0 + 16.0, self.y);
@@ -96,7 +96,7 @@ impl Settings<'_> {
         clicked
     }
 
-    fn note(&mut self, message: &str) {
+    pub fn note(&mut self, message: &str) {
         let mut job = egui::text::LayoutJob::simple(message.to_string(), font(12.5, Weight::Regular), secondary(), self.x1 - self.x0 - 32.0);
         job.break_on_newline = true;
         let galley = self.ui.fonts(|f| f.layout_job(job));
@@ -137,12 +137,14 @@ impl App {
                 Item::action(tr("Upload a song", "Şarkı yükle")),
                 Item::action(tr("Show a folder from this PC", "Bu bilgisayardan klasör göster")),
                 Item::action(tr("Import a playlist (M3U)", "Çalma listesi içe aktar (M3U)")),
+                Item::action(tr("Download songs (Vinyra)", "Şarkı indir (Vinyra)")),
             ];
             match s.group(tr("Library", "Kitaplık"), &library) {
                 Some(0) if self.server.connected() => self.open_upload(),
                 Some(0) => self.notify(tr("Sign in to the server first", "Önce sunucuya giriş yap")),
                 Some(1) => self.pick_library_folder(),
-                Some(_) => self.import_m3u(),
+                Some(2) => self.import_m3u(),
+                Some(_) => self.open_vinyra(),
                 None => {}
             }
             let folders = self.library.folders.clone();
@@ -496,7 +498,7 @@ impl App {
     }
 
     pub(super) fn ui_mini(&mut self, ctx: &egui::Context) {
-        let covered = self.phone.adder.is_open() || self.upload.slide.is_open() || self.phone.now.is_open();
+        let covered = self.phone.adder.is_open() || self.upload.slide.is_open() || self.vinyra.slide.is_open() || self.phone.now.is_open();
         let here = self.server.connected() || self.phone.local_only;
         self.phone.mini.set(self.has_track() && here && !covered, ctx);
         let t = self.phone.mini.progress(ctx);
