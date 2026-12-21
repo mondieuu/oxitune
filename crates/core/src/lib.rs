@@ -5,6 +5,7 @@ pub mod engine;
 pub mod i18n;
 pub mod library;
 pub mod m3u;
+mod mp4;
 pub mod playlist;
 pub mod plugin;
 pub mod queue;

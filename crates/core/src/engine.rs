@@ -10,6 +10,7 @@ use std::time::Duration;
 use rodio::source::{SamplesConverter, SeekError};
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 
+use crate::mp4::{is_mp4, Mp4Source};
 use crate::plugin::{lock, ProcessorChain};
 
 /// Eklenti zincirine her seferinde verilen kare (frame) sayısı.
@@ -96,14 +97,65 @@ impl<S: Source<Item = f32>> Source for Processed<S> {
     }
 }
 
-type Decoded = SamplesConverter<Decoder<BufReader<File>>, f32>;
+/// Çözülmüş ses: MP4 kapları kendi çözücümüzle, ötekiler rodio ile açılır.
+pub enum Decoded {
+    Rodio(SamplesConverter<Decoder<BufReader<File>>, f32>),
+    Mp4(Mp4Source),
+}
+
+impl Iterator for Decoded {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        match self {
+            Decoded::Rodio(source) => source.next(),
+            Decoded::Mp4(source) => source.next(),
+        }
+    }
+}
+
+impl Source for Decoded {
+    fn current_frame_len(&self) -> Option<usize> {
+        match self {
+            Decoded::Rodio(source) => source.current_frame_len(),
+            Decoded::Mp4(source) => source.current_frame_len(),
+        }
+    }
+    fn channels(&self) -> u16 {
+        match self {
+            Decoded::Rodio(source) => source.channels(),
+            Decoded::Mp4(source) => source.channels(),
+        }
+    }
+    fn sample_rate(&self) -> u32 {
+        match self {
+            Decoded::Rodio(source) => source.sample_rate(),
+            Decoded::Mp4(source) => source.sample_rate(),
+        }
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        match self {
+            Decoded::Rodio(source) => source.total_duration(),
+            Decoded::Mp4(source) => source.total_duration(),
+        }
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        match self {
+            Decoded::Rodio(source) => source.try_seek(pos),
+            Decoded::Mp4(source) => source.try_seek(pos),
+        }
+    }
+}
 pub type TrackSource = Processed<Decoded>;
 
 fn open_decoder(path: &Path) -> Result<Decoded, String> {
     let file = File::open(path).map_err(|e| trf!("Could not open the file: {e}", "Dosya açılamadı: {e}"))?;
-    let decoder =
-        Decoder::new(BufReader::new(file)).map_err(|e| trf!("Could not decode the file: {e}", "Dosya çözülemedi: {e}"))?;
-    Ok(decoder.convert_samples::<f32>())
+    let failed = |e: String| trf!("Could not decode the file: {e}", "Dosya çözülemedi: {e}");
+    if is_mp4(path) {
+        return Mp4Source::open(path).map(Decoded::Mp4).map_err(failed);
+    }
+    let decoder = Decoder::new(BufReader::new(file)).map_err(|e| failed(e.to_string()))?;
+    Ok(Decoded::Rodio(decoder.convert_samples::<f32>()))
 }
 
 /// Dosyayı çözer ve eklenti zincirine bağlar. Ses aygıtı gerektirmez.

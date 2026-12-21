@@ -5,6 +5,8 @@ edition.workspace = true
 
 [dependencies]
 rodio = { version = "0.20", default-features = false, features = ["symphonia-all"] }
+# rodio'nun kullandığı sürümle aynı; MP4 / M4A dosyaları doğrudan bununla çözülür.
+symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4"] }
 lofty = "0.25"
 walkdir = "2"
 serde = { version = "1", features = ["derive"] }
