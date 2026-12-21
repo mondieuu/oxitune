@@ -1167,7 +1167,7 @@ impl App {
                             }
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button(big("⤢")).on_hover_text(tr("Back to the full window (Ctrl+M)", "Tam pencereye dön (Ctrl+M)")).clicked() {
+                            if ui.button(tr("Full window", "Tam pencere")).on_hover_text("Ctrl+M").clicked() {
                                 self.set_mini(false);
                             }
                         });
