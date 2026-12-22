@@ -99,6 +99,17 @@ class H(BaseHTTPRequestHandler):
             if FETCH and FETCH["stop"] is None: FETCH["stop"] = time.time() - FETCH["at"]
             return self.send(200, {})
         if p == "/Sessions/Logout": return self.send(204, raw=b"")
+        if p == "/Users/Me": return self.send(200, {"Id": "u1", "Name": "deneme"})
+        if p == "/Library/Media/Updated":
+            # Gerçek yükleme hizmeti yeni dosyayı haber verir: Sanatçı/Albüm/Şarkı.mp3 kitaplığa eklenir.
+            for u in json.loads(body or b"{}").get("Updates", []):
+                parts = re.split(r"[\\/]", u.get("Path", ""))
+                if len(parts) >= 3:
+                    t = {"Id": "n%03d" % len(TRACKS), "Name": os.path.splitext(parts[-1])[0], "Type": "Audio", "Artists": [parts[-3]], "AlbumArtist": parts[-3], "Album": parts[-2],
+                         "AlbumId": "a1", "AlbumPrimaryImageTag": "x", "ImageTags": {}, "RunTimeTicks": TICKS, "Genres": [], "Path": u["Path"]}
+                    TRACKS.append(t); BYID[t["Id"]] = t
+                    LOG.write("  kitapliga eklendi %s\n" % u["Path"]); LOG.flush()
+            return self.send(204, raw=b"")
         m = re.match(r"^/Items/([^/]+)/Images/Primary$", p)
         if m and self.command in ("POST", "DELETE"):
             if self.command == "POST":
@@ -184,5 +195,7 @@ class H(BaseHTTPRequestHandler):
     do_GET = do_POST = do_DELETE = do_HEAD = handle_any
 
 # Yükleme hizmeti gerçekte ayrı bir kapıdadır; uygulama http adreslerde 4041'e gider.
-threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", 4041), H).serve_forever, daemon=True).start()
+# Gerçek hizmet aynı makinede denenecekse: OXITUNE_MOCK_NO_UPLOAD=1 ile bu kapı açılmaz.
+if not os.environ.get("OXITUNE_MOCK_NO_UPLOAD"):
+    threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", 4041), H).serve_forever, daemon=True).start()
 ThreadingHTTPServer(("127.0.0.1", 8099), H).serve_forever()
