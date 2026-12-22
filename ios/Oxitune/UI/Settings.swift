@@ -32,6 +32,7 @@ struct SettingsScreen: View {
                 }
                 SettingsGroup(title: S.library) {
                     SettingsRow(title: S.uploadSong, color: vm.offline.isOffline ? Palette.textSecondary : Palette.accent) { vm.openUpload() }
+                    SettingsRow(title: S.fetchSongs, divider: true, color: vm.offline.isOffline ? Palette.textSecondary : Palette.accent) { vm.openFetch() }
                 }
                 SettingsGroup(title: S.downloadQuality) {
                     ForEach(Array(Quality.allCases.enumerated()), id: \.offset) { i, quality in

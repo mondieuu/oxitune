@@ -1,4 +1,4 @@
-import json, re, struct, zlib, math, wave, os, sys, subprocess, uuid
+import json, re, struct, zlib, math, wave, os, sys, subprocess, uuid, time, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -36,6 +36,27 @@ BYID = {t["Id"]: t for t in TRACKS}
 PLAYLISTS = {"p1": {"Name": "Sabah Listesi", "items": [("e1", "t00"), ("e2", "t03"), ("e3", "t07"), ("e4", "t08")]},
              "p2": {"Name": "Yol", "items": [("e5", "t05"), ("e6", "t11")]}}
 TOKEN = "mocktoken"
+FETCH = {}  # sahte şarkı indirme işi (gerçeği: yükleme hizmeti, 4041 kapısı)
+def fetch_status():
+    """Her şarkı 6 saniyede "iner"; ikişer ikişer. Adında "hata" geçen satır başarısız olur."""
+    if not FETCH: return {"job": None}
+    t = time.time() - FETCH["at"]; opening = FETCH["list"] and t < 2
+    rows = []
+    for i, title in enumerate([] if opening else FETCH["titles"]):
+        start = (2 if FETCH["list"] else 0) + (i // 2) * 6; e = t - start; row = {"title": title, "state": "waiting", "percent": 0, "error": "", "unlisted": False}
+        stopped = FETCH["stop"] is not None and start > FETCH["stop"]
+        if stopped: row["state"] = "cancelled"
+        elif e < 0: pass
+        elif e < 1: row["state"] = "searching"
+        elif "hata" in title.lower(): row.update(state="failed", error="Video unavailable")
+        elif e < 4: row.update(state="downloading", percent=int((e - 1) / 3 * 100))
+        elif e < 5: row["state"] = "converting"
+        elif e < 6: row["state"] = "saving"
+        else: row["state"] = "done"
+        rows.append(row)
+    done = not opening and all(r["state"] in ("done", "failed", "cancelled") for r in rows)
+    return {"job": "j1", "state": "done" if done else "opening" if opening else "running", "opening": FETCH["list"] if opening else "",
+            "notes": [], "stopping": FETCH["stop"] is not None and not done, "rows": rows}
 COVERS = {}
 FAVORITES = {"t03"}
 PLAYED = []  # en son çalınan başta
@@ -64,6 +85,19 @@ class H(BaseHTTPRequestHandler):
             if not d.get("Pw"): return self.send(401)
             return self.send(200, {"AccessToken": TOKEN, "User": {"Id": "u1", "Name": d.get("Username", "")}})
         if not (hdr or key): return self.send(401)
+        if p == "/oxitune/download" and self.command == "POST":
+            d = json.loads(body or b"{}"); lines = [l.strip() for l in d.get("text", "").splitlines() if l.strip() and not l.strip().startswith("#")]
+            if not lines: return self.send(400, {"error": "liste bos"})
+            if FETCH and fetch_status()["state"] != "done": return self.send(409, {"error": "indirme suruyor"})
+            titles = []; lists = [l for l in lines if "list=" in l or "spotify.com/playlist" in l]
+            for l in lines: titles += ["Liste Şarkısı 1", "Liste Şarkısı 2", "Liste Şarkısı 3"] if l in lists else [l.title()]
+            FETCH.clear(); FETCH.update(at=time.time(), titles=titles, list=lists[0] if lists else "", stop=None)
+            LOG.write("  indirme %d satir liste=%r\n" % (len(lines), d.get("playlistId"))); LOG.flush()
+            return self.send(200, {"job": "j1"})
+        if p == "/oxitune/download": return self.send(200, fetch_status())
+        if p == "/oxitune/download/stop":
+            if FETCH and FETCH["stop"] is None: FETCH["stop"] = time.time() - FETCH["at"]
+            return self.send(200, {})
         if p == "/Sessions/Logout": return self.send(204, raw=b"")
         m = re.match(r"^/Items/([^/]+)/Images/Primary$", p)
         if m and self.command in ("POST", "DELETE"):
@@ -149,4 +183,6 @@ class H(BaseHTTPRequestHandler):
         self.send(404)
     do_GET = do_POST = do_DELETE = do_HEAD = handle_any
 
+# Yükleme hizmeti gerçekte ayrı bir kapıdadır; uygulama http adreslerde 4041'e gider.
+threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", 4041), H).serve_forever, daemon=True).start()
 ThreadingHTTPServer(("127.0.0.1", 8099), H).serve_forever()

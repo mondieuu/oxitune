@@ -194,7 +194,7 @@ final class Upload {
     }
 
     /// Evde hizmetin kendi kapısı, dışarıda aynı alan adının /oxitune yolu.
-    private func url(_ path: String, _ query: [(String, String)] = []) throws -> URL {
+    func url(_ path: String, _ query: [(String, String)] = []) throws -> URL {
         guard var parts = URLComponents(string: api.base), parts.host?.isEmpty == false else {
             throw ApiError(S.badAddress, 0)
         }
@@ -209,7 +209,7 @@ final class Upload {
         return url
     }
 
-    private func result(_ request: URLRequest, _ perform: ((URLRequest) async throws -> (Data, URLResponse))? = nil) async throws -> Json {
+    func result(_ request: URLRequest, _ perform: ((URLRequest) async throws -> (Data, URLResponse))? = nil) async throws -> Json {
         var request = request
         request.setValue(api.authHeader(), forHTTPHeaderField: "Authorization")
         var code = 0

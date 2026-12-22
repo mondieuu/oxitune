@@ -16,6 +16,12 @@ final class AppModel {
     let player: Player
     @ObservationIgnored private(set) var upload: Upload!
 
+    @ObservationIgnored private(set) var fetch: SongFetch!
+
+    func openFetch() {
+        if offline.isOffline { toast(S.needsConnection) } else { fetch.open() }
+    }
+
     func openUpload() {
         if offline.isOffline { toast(S.needsConnection) } else { upload.open() }
     }
@@ -110,6 +116,7 @@ final class AppModel {
         wifiOnly = prefs.wifiOnly
         ImageLoader.shared.authHeader = { [api] url in api.authHeader(for: url) }
         upload = Upload(api: api) { [weak self] in try? await self?.refresh() }
+        fetch = SongFetch(upload: upload) { [weak self] in try? await self?.refresh() }
 
         // Bağlantı kesilince ya da gelince beklemeden geçiş yap.
         Net.shared.onLost = { [weak self] in
@@ -371,6 +378,7 @@ final class AppModel {
         lyricsFor = nil
         settingsOpen = false
         upload.close()
+        fetch.forget()
         adderOpen = false
         tab = .playlists
         homeLoaded = false
