@@ -50,7 +50,10 @@ private struct IconControl: View {
     let onClick: () -> Void
 
     var body: some View {
-        Button(action: onClick) {
+        Button {
+            Haptic.tap()
+            onClick()
+        } label: {
             Image(systemName: icon).font(.oxi(size)).foregroundStyle(tint)
                 .frame(width: box, height: box)
                 .contentShape(Rectangle())
@@ -69,6 +72,10 @@ struct NowPlaying: View {
     @State private var showLyrics = false
     @State private var showQueue = false
     @State private var showSleep = false
+    @State private var sharing: LyricsShare?
+    @State private var menuTrack: Track?
+    @State private var createFor: Track?
+    @State private var creating = false
 
     var body: some View {
         let player = vm.player
@@ -93,6 +100,13 @@ struct NowPlaying: View {
                     LyricsView(lines: vm.lyrics, position: position) { player.seek(to: $0) }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .padding(.vertical, 12)
+                        .overlay(alignment: .topTrailing) {
+                            if vm.lyrics?.isEmpty == false {
+                                IconControl(icon: "square.and.arrow.up", label: S.shareLyrics, box: 44, size: 18, tint: Palette.textSecondary) {
+                                    if let track = player.current, let lines = vm.lyrics { sharing = LyricsShare(track: track, cover: player.artUrl, lines: lines) }
+                                }
+                            }
+                        }
                         .transition(.opacity)
                 } else {
                     // Duraklatılınca kapak küçülür, çalınca yaylanarak büyür.
@@ -122,6 +136,7 @@ struct NowPlaying: View {
                                 tint: liked ? Palette.accent : Palette.textSecondary) {
                         if let track = player.current { vm.toggleFavorite(track) }
                     }
+                    IconControl(icon: "ellipsis", label: S.options, box: 44, size: 20, tint: Palette.textSecondary) { menuTrack = player.current }
                 }
                 Spacer().frame(height: 10)
 
@@ -153,6 +168,8 @@ struct NowPlaying: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
+
+                VolumeBar().padding(.bottom, 8)
 
                 HStack {
                     ModeButton(icon: "shuffle", label: S.shuffle, active: player.shuffle) { player.toggleShuffle() }
@@ -192,6 +209,18 @@ struct NowPlaying: View {
                 if showLyrics { vm.loadLyrics() }
             }
             .sheet(isPresented: $showQueue) { QueueSheet() }
+            // Açıldığı andaki şarkıya bağlıdır; pencere açıkken sıradaki şarkıya geçilse de değişmez.
+            .sheet(item: $menuTrack) { track in
+                TrackMenu(track: track) {
+                    menuTrack = nil
+                } onCreate: {
+                    menuTrack = nil
+                    createFor = track
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { creating = true }
+                }
+            }
+            .sheet(item: $sharing) { LyricsShareSheet(track: $0.track, cover: $0.cover, lines: $0.lines) }
+            .nameDialog(isPresented: $creating) { vm.createPlaylist($0, createFor) }
             .confirmationDialog(S.sleepTimer, isPresented: $showSleep, titleVisibility: .visible) {
                 ForEach([15, 30, 45, 60], id: \.self) { minutes in
                     Button(S.sleepMinutes(minutes)) {

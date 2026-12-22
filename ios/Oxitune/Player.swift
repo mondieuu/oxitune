@@ -37,6 +37,8 @@ final class Player {
     /// başlangıçta sayar; başlangıcı bildirilmiş şarkı burada yeniden sayılmamalı.
     @ObservationIgnored var onUnreportedFinish: ((String) -> Void)?
     @ObservationIgnored private var startedOffline = false
+    /// Çalan parça ya da çalma durumu değişince çağrılır (widget ve geçmiş için).
+    @ObservationIgnored var onState: (() -> Void)?
     @ObservationIgnored private var reported: String? // sunucuya "çalıyor" diye bildirilen parça
     @ObservationIgnored private var lastReport = 0.0
     @ObservationIgnored private var lastSaved = 0.0
@@ -577,6 +579,7 @@ final class Player {
     private func sync() {
         isPlaying = wantsPlay && current != nil && !ended
         publishNowPlaying()
+        onState?()
     }
 
     // MARK: Ses oturumu

@@ -6,7 +6,39 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		0A0000000000000000000020 /* OxituneWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000021 /* OxituneWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		0A0000000000000000000022 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0A000000000000000000000A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 0A0000000000000000000023;
+			remoteInfo = OxituneWidget;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		0A0000000000000000000024 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				0A0000000000000000000020 /* OxituneWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		0A0000000000000000000021 /* OxituneWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = OxituneWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		0A0000000000000000000025 /* WidgetInfo.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = WidgetInfo.plist; sourceTree = "<group>"; };
+		0A0000000000000000000026 /* Oxitune.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Oxitune.entitlements; sourceTree = "<group>"; };
+		0A0000000000000000000027 /* OxituneWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OxituneWidget.entitlements; sourceTree = "<group>"; };
 		0A0000000000000000000001 /* Oxitune.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Oxitune.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		0A0000000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -17,10 +49,27 @@
 			path = Oxitune;
 			sourceTree = "<group>";
 		};
+		0A0000000000000000000028 /* OxituneWidget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = OxituneWidget;
+			sourceTree = "<group>";
+		};
+		0A0000000000000000000029 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		0A0000000000000000000004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0A000000000000000000002A /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -34,7 +83,12 @@
 			isa = PBXGroup;
 			children = (
 				0A0000000000000000000003 /* Oxitune */,
+				0A0000000000000000000028 /* OxituneWidget */,
+				0A0000000000000000000029 /* Shared */,
 				0A0000000000000000000002 /* Info.plist */,
+				0A0000000000000000000025 /* WidgetInfo.plist */,
+				0A0000000000000000000026 /* Oxitune.entitlements */,
+				0A0000000000000000000027 /* OxituneWidget.entitlements */,
 				0A0000000000000000000006 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -43,6 +97,7 @@
 			isa = PBXGroup;
 			children = (
 				0A0000000000000000000001 /* Oxitune.app */,
+				0A0000000000000000000021 /* OxituneWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -57,13 +112,16 @@
 				0A0000000000000000000008 /* Sources */,
 				0A0000000000000000000004 /* Frameworks */,
 				0A0000000000000000000009 /* Resources */,
+				0A0000000000000000000024 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				0A000000000000000000002C /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				0A0000000000000000000003 /* Oxitune */,
+				0A0000000000000000000029 /* Shared */,
 			);
 			name = Oxitune;
 			packageProductDependencies = (
@@ -71,6 +129,28 @@
 			productName = Oxitune;
 			productReference = 0A0000000000000000000001 /* Oxitune.app */;
 			productType = "com.apple.product-type.application";
+		};
+		0A0000000000000000000023 /* OxituneWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0A000000000000000000002D /* Build configuration list for PBXNativeTarget "OxituneWidget" */;
+			buildPhases = (
+				0A000000000000000000002B /* Sources */,
+				0A000000000000000000002A /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				0A0000000000000000000028 /* OxituneWidget */,
+				0A0000000000000000000029 /* Shared */,
+			);
+			name = OxituneWidget;
+			packageProductDependencies = (
+			);
+			productName = OxituneWidget;
+			productReference = 0A0000000000000000000021 /* OxituneWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -83,6 +163,9 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					0A0000000000000000000007 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					0A0000000000000000000023 = {
 						CreatedOnToolsVersion = 16.0;
 					};
 				};
@@ -103,6 +186,7 @@
 			projectRoot = "";
 			targets = (
 				0A0000000000000000000007 /* Oxitune */,
+				0A0000000000000000000023 /* OxituneWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -125,7 +209,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		0A000000000000000000002B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		0A000000000000000000002C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 0A0000000000000000000023 /* OxituneWidget */;
+			targetProxy = 0A0000000000000000000022 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		0A000000000000000000000C /* Debug */ = {
@@ -135,12 +234,15 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 17;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_OPTIMIZATION_LEVEL = 0;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 4.0;
+				OXITUNE_BUNDLE_ID = com.oxitune.app;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
@@ -155,11 +257,14 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 17;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 4.0;
+				OXITUNE_BUNDLE_ID = com.oxitune.app;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				VALIDATE_PRODUCT = YES;
@@ -172,15 +277,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CODE_SIGN_ENTITLEMENTS = Oxitune.entitlements;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.12;
-				PRODUCT_BUNDLE_IDENTIFIER = com.oxitune.app;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OXITUNE_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 5.0;
@@ -194,16 +298,57 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 16;
+				CODE_SIGN_ENTITLEMENTS = Oxitune.entitlements;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.12;
-				PRODUCT_BUNDLE_IDENTIFIER = com.oxitune.app;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OXITUNE_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		0A000000000000000000002E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = OxituneWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WidgetInfo.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OXITUNE_BUNDLE_ID).widget";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		0A000000000000000000002F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = OxituneWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WidgetInfo.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OXITUNE_BUNDLE_ID).widget";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -227,6 +372,15 @@
 			buildConfigurations = (
 				0A000000000000000000000F /* Debug */,
 				0A0000000000000000000010 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		0A000000000000000000002D /* Build configuration list for PBXNativeTarget "OxituneWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0A000000000000000000002E /* Debug */,
+				0A000000000000000000002F /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

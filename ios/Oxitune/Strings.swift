@@ -19,7 +19,7 @@ enum S {
         set { LanguageState.shared.language = newValue }
     }
 
-    private static func t(_ tr: String, _ en: String) -> String {
+    static func t(_ tr: String, _ en: String) -> String {
         let turkish: Bool
         switch language {
         case .system: turkish = (Locale.preferredLanguages.first ?? "").hasPrefix("tr")
@@ -78,6 +78,8 @@ enum S {
         case .album: return t("Albüm", "Album")
         case .artist: return t("Sanatçı", "Artist")
         case .genre: return t("Tür", "Genre")
+        case .rule: return smartList
+        case .folder: return folder
         default: return t("Çalma listesi", "Playlist")
         }
     }
@@ -214,6 +216,7 @@ enum S {
     // Parametreli metinler
     static func tab(_ tab: Tab) -> String {
         switch tab {
+        case .home: return t("Ana Sayfa", "Home")
         case .playlists: return t("Listeler", "Playlists")
         case .albums: return t("Albümler", "Albums")
         case .artists: return t("Sanatçılar", "Artists")

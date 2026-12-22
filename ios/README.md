@@ -6,7 +6,14 @@ Uygulamada gömülü bir sunucu yoktur: ilk açılışta kendi Jellyfin adresini
 
 ## Özellikler
 
-- Listeler, albümler, sanatçılar, şarkılar ve türler; arama
+- Ana sayfa: hazır listeler, son çalınanlar, son eklenen albümler, favoriler ve çalma listeleri
+- Listeler, albümler, sanatçılar, şarkılar ve türler; arama ve son aramalar
+- Albüm ve sanatçı favorileme (Jellyfin ile eşitlenir)
+- Akıllı listeler: yıl, tür, sanatçı, çalma sayısı, eklenme tarihi gibi kurallara göre kendiliğinden dolar (yalnızca telefonda durur)
+- Çalma listeleri için klasörler (yalnızca telefonda durur)
+- Widget: ana ekranda çalan şarkı, çal / sonraki düğmeleri ve son albümler; kilit ekranında çalan şarkı
+- Şarkı satırını sağa çekince sıraya ekleme, sola çekince favorileme
+- Şarkıyı ya da seçilen sözleri kart olarak paylaşma
 - Favoriler ve hazır listeler: En Çok Çalınan, Son Çalınan, Son Eklenen (Jellyfin ile eşitlenir)
 - Mini çalar ve tam ekran çalar, karıştırma, yineleme, arka planda çalma, kilit ekranı denetimleri
 - Sıra: "Sıradaki çal", "Sıraya ekle", sırayı düzenleme; şarkılar arasında kesintisiz geçiş
@@ -24,8 +31,8 @@ App Store'da yoktur; kaynaktan derlenir. Bir Mac, Xcode 16 ya da üstü ve bir A
 
 1. Depoyu indir ve `ios/Oxitune.xcodeproj` dosyasını Xcode'da aç.
 2. Xcode → Settings → Accounts bölümünden Apple hesabını ekle.
-3. Sol üstte Oxitune projesini, ardından Oxitune hedefini seç; "Signing & Capabilities" sekmesinde "Team" olarak kendi hesabını seç.
-4. Aynı sekmede "Bundle Identifier" değerini kendine özgü bir şeyle değiştir (örneğin `com.adin.oxitune`).
+3. Sol üstte Oxitune projesini seç. "Oxitune" ve "OxituneWidget" hedeflerinin ikisinde de "Signing & Capabilities" sekmesinde "Team" olarak kendi hesabını seç.
+4. Solda "PROJECT" altındaki Oxitune'u seç, "Build Settings" sekmesinde `OXITUNE_BUNDLE_ID` değerini kendine özgü bir şeyle değiştir (örneğin `com.adin.oxitune`). Uygulama ve widget kimliklerini buradan alır; "Bundle Identifier" alanlarına dokunma.
 5. iPhone'u kabloyla bağla. Telefonda Ayarlar → Gizlilik ve Güvenlik → Geliştirici Modu'nu aç.
 6. Xcode'da hedef aygıt olarak telefonunu seç ve Çalıştır'a (⌘R) bas.
 7. İlk açılışta telefonda Ayarlar → Genel → VPN ve Aygıt Yönetimi'nden geliştirici sertifikasına güven.

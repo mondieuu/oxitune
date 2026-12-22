@@ -307,6 +307,8 @@ struct SearchField: View {
     let value: String
     var autoFocus = false
     var hint = S.searchHint
+    var onFocus: ((Bool) -> Void)?
+    var onSubmit: (() -> Void)?
     let onChange: (String) -> Void
     @FocusState private var focused: Bool
 
@@ -321,7 +323,10 @@ struct SearchField: View {
                 .textInputAutocapitalization(.never)
                 .submitLabel(.search)
                 .focused($focused)
-                .onSubmit { focused = false }
+                .onSubmit {
+                    focused = false
+                    onSubmit?()
+                }
             if !value.isEmpty {
                 Button { onChange("") } label: {
                     Image(systemName: "xmark.circle.fill").font(.oxi(17)).foregroundStyle(Palette.textSecondary)
@@ -335,6 +340,7 @@ struct SearchField: View {
         .frame(height: 40)
         .background(Palette.fill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .onAppear { if autoFocus { focused = true } }
+        .onChange(of: focused) { _, now in onFocus?(now) }
     }
 }
 
@@ -363,6 +369,42 @@ struct TabBar: View {
         }
         .padding(3)
         .background(Palette.fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+/// Ana ekranın sekmeleri: yana kaydırılan düğmeler; seçili olan görünür yerde tutulur.
+struct ChipBar: View {
+    let selected: Tab
+    let onSelect: (Tab) -> Void
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Tab.allCases, id: \.self) { tab in
+                        Button {
+                            Haptic.tap()
+                            onSelect(tab)
+                        } label: {
+                            Text(S.tab(tab))
+                                .font(.oxi(15, weight: .medium))
+                                .foregroundStyle(tab == selected ? .white : Palette.textPrimary)
+                                .padding(.horizontal, 15)
+                                .frame(height: 36)
+                                .background(tab == selected ? Palette.accent : Palette.fill, in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(Bounce(scale: 0.94))
+                        .accessibilityAddTraits(tab == selected ? .isSelected : [])
+                        .id(tab)
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+            .padding(.horizontal, -20)
+            .onAppear { proxy.scrollTo(selected, anchor: .center) }
+            .onChange(of: selected) { _, now in withAnimation { proxy.scrollTo(now, anchor: .center) } }
+        }
     }
 }
 
@@ -434,8 +476,8 @@ extension View {
     }
 
     /// Ad sorma penceresi: yeni liste, yeniden adlandırma.
-    func nameDialog(isPresented: Binding<Bool>, title: String? = nil, confirm: String? = nil, initial: String = "", onConfirm: @escaping (String) -> Void) -> some View {
-        modifier(NameDialog(isPresented: isPresented, title: title, confirm: confirm, initial: initial, onConfirm: onConfirm))
+    func nameDialog(isPresented: Binding<Bool>, title: String? = nil, confirm: String? = nil, hint: String? = nil, initial: String = "", onConfirm: @escaping (String) -> Void) -> some View {
+        modifier(NameDialog(isPresented: isPresented, title: title, confirm: confirm, hint: hint, initial: initial, onConfirm: onConfirm))
     }
 
     /// Sol kenardan sağa çekerek geri dönme.
@@ -455,6 +497,7 @@ private struct NameDialog: ViewModifier {
     @Binding var isPresented: Bool
     let title: String?
     let confirm: String?
+    let hint: String?
     let initial: String
     let onConfirm: (String) -> Void
     @State private var name = ""
@@ -463,7 +506,7 @@ private struct NameDialog: ViewModifier {
         content
             .onChange(of: isPresented) { _, shown in if shown { name = initial } }
             .alert(title ?? S.newPlaylistTitle, isPresented: $isPresented) {
-                TextField(S.playlistName, text: $name).textInputAutocapitalization(.sentences)
+                TextField(hint ?? S.playlistName, text: $name).textInputAutocapitalization(.sentences)
                 Button(S.cancel, role: .cancel) {}
                 Button(confirm ?? S.create) {
                     if !name.isBlank { onConfirm(name) }

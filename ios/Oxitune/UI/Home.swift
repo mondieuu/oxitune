@@ -8,13 +8,22 @@ struct HomeScreen: View {
     let bottomPad: CGFloat
     let onMore: (Track) -> Void
     @State private var creating = false
+    @State private var creatingFolder = false
+    @State private var folderFor: Playlist?
+    @State private var newRule: RuleList?
 
     var body: some View {
         // Albüm ya da liste açılıp kapanınca her sekme kaldığı yerde dursun: her sekmenin kendi kaydırması var.
         ZStack {
             ForEach(Tab.allCases, id: \.self) { tab in
                 let selected = tab == vm.tab
-                HomeTab(tab: tab, selected: selected, bottomPad: bottomPad, onMore: onMore) { creating = true }
+                HomeTab(tab: tab, selected: selected, bottomPad: bottomPad, onMore: onMore,
+                        onCreate: { creating = true },
+                        onCreateFolder: { list in
+                            folderFor = list
+                            creatingFolder = true
+                        },
+                        onCreateRule: { newRule = RuleList() })
                     .opacity(selected ? 1 : 0)
                     .allowsHitTesting(selected)
                     .accessibilityHidden(!selected)
@@ -22,6 +31,8 @@ struct HomeScreen: View {
         }
         .background(Palette.bg.ignoresSafeArea())
         .nameDialog(isPresented: $creating) { vm.createPlaylist($0, nil) }
+        .background(Color.clear.nameDialog(isPresented: $creatingFolder, title: S.newFolder, hint: S.folderName) { vm.createFolder($0, with: folderFor) })
+        .sheet(item: $newRule) { RuleEditor(rule: $0, isNew: true) }
     }
 }
 
@@ -32,7 +43,10 @@ private struct HomeTab: View {
     let bottomPad: CGFloat
     let onMore: (Track) -> Void
     let onCreate: () -> Void
+    let onCreateFolder: (Playlist?) -> Void
+    let onCreateRule: () -> Void
     @State private var deleting: Playlist?
+    @State private var typing = false
 
     private let columns = [GridItem(.adaptive(minimum: 148), spacing: 16, alignment: .top)]
 
@@ -45,9 +59,12 @@ private struct HomeTab: View {
                     Section {
                         if searching {
                             results
+                        } else if typing && !vm.recentSearches.isEmpty {
+                            recentSearches
                         } else {
-                            TabBar(selected: vm.tab) { vm.tab = $0 }.padding(.bottom, 18)
+                            ChipBar(selected: vm.tab) { vm.tab = $0 }.padding(.bottom, 18)
                             switch tab {
+                            case .home: HomePage(playlists: vm.playlists, open: open)
                             case .albums: grid(vm.albums) { vm.api.coverUrl($0.id) }
                             case .artists: grid(vm.artists) { _ in nil }
                             case .genres: grid(vm.genres) { _ in nil }
@@ -57,7 +74,9 @@ private struct HomeTab: View {
                         }
                     } header: {
                         // Aşağı kaydırınca üstte asılı kalır.
-                        SearchField(value: selected ? vm.query : "", hint: S.searchAllHint) { vm.onQueryChange($0) }
+                        SearchField(value: selected ? vm.query : "", hint: S.searchAllHint, onFocus: focusChanged, onSubmit: { vm.rememberSearch() }) {
+                            vm.onQueryChange($0)
+                        }
                             .padding(.top, 4)
                             .padding(.bottom, 14)
                             .background(Palette.bg.padding(.horizontal, -20))
@@ -86,6 +105,45 @@ private struct HomeTab: View {
             }
         } message: {
             Text(S.deleteWarning)
+        }
+    }
+
+    private func focusChanged(_ now: Bool) {
+        if now {
+            typing = true
+        } else {
+            // Son aramalardan birine dokunuluyorsa liste dokunuş bitmeden kaybolmasın.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { typing = false }
+        }
+    }
+
+    private func open(_ list: Playlist) {
+        if !vm.query.isBlank { vm.rememberSearch() }
+        vm.openPlaylist(list)
+    }
+
+    private var recentSearches: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(S.recentSearches).font(.oxi(20, weight: .bold)).foregroundStyle(Palette.textPrimary).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button(S.clear) { vm.clearRecentSearches() }.font(.oxi(15)).foregroundStyle(Palette.accent)
+            }
+            .padding(.bottom, 6)
+            ForEach(vm.recentSearches, id: \.self) { text in
+                Button { vm.onQueryChange(text) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "clock.arrow.circlepath").foregroundStyle(Palette.textSecondary)
+                        Text(text).foregroundStyle(Palette.textPrimary).lineLimit(1)
+                        Spacer()
+                    }
+                    .font(.oxi(17))
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Hairline()
+            }
         }
     }
 
@@ -129,15 +187,19 @@ private struct HomeTab: View {
                 coverUrl: .some(vm.api.coverUrl(track.imageId, size: 160)),
                 downloaded: vm.offline.done.contains(track.id),
                 onMore: vm.offline.isOffline ? nil : { onMore(track) },
-                onClick: { vm.play(list, i) }
+                onClick: {
+                    if !vm.query.isBlank { vm.rememberSearch() }
+                    vm.play(list, i)
+                }
             )
+            .trackSwipe(liked: vm.isFavorite(track), onQueue: { vm.addToQueue(track) }, onFavorite: { vm.toggleFavorite(track) })
         }
     }
 
     @ViewBuilder private var results: some View {
         let lists = vm.foundLists
         ForEach(lists) { list in
-            Button { vm.openPlaylist(list) } label: {
+            Button { open(list) } label: {
                 HStack(spacing: 12) {
                     Artwork(url: list.kind == .album ? vm.api.coverUrl(list.id, size: 160) : list.kind == .playlist ? vm.api.coverUrl(list, size: 160) : list.covers.first.flatMap { vm.api.coverUrl($0, size: 160) },
                             seed: list.title, corner: list.kind == .artist ? 24 : 6,
@@ -185,6 +247,7 @@ private struct HomeTab: View {
         LazyVGrid(columns: columns, spacing: 0) {
             ForEach(items) { item in
                 PlaylistCard(playlist: item, coverUrl: cover(item)) { vm.openPlaylist(item) }
+                    .contextMenu { FavoriteButton(list: item) }
             }
         }
         if items.isEmpty && vm.homeLoaded {
@@ -192,24 +255,67 @@ private struct HomeTab: View {
         }
     }
 
-    private static func symbol(_ list: Playlist) -> String {
-        switch Smart(list) {
-        case .favorites: return "heart.fill"
-        case .mostPlayed: return "chart.bar.fill"
-        case .recentlyPlayed: return "clock.fill"
-        case .recentlyAdded: return "sparkles"
-        case nil: return "music.note"
-        }
-    }
-
     @ViewBuilder private var playlists: some View {
+        let inFolder = Set(vm.folders.flatMap(\.lists))
+        let loose = vm.playlists.filter { !inFolder.contains($0.id) }
+        let rules = vm.ruleLists.filter { !inFolder.contains($0.id) && (!vm.offline.isOffline || $0.trackCount > 0) }
+        if !vm.offline.isOffline {
+            Menu {
+                Button(action: onCreate) { Label(S.newList, systemImage: "music.note.list") }
+                Button(action: onCreateRule) { Label(S.newSmartList, systemImage: "wand.and.stars") }
+                Button { onCreateFolder(nil) } label: { Label(S.newFolder, systemImage: "folder.badge.plus") }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus").font(.oxi(17, weight: .semibold))
+                    Text(S.create).font(.oxi(17, weight: .semibold))
+                }
+                .foregroundStyle(Palette.accent)
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .background(Palette.fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .padding(.bottom, 22)
+        }
+        if !vm.folders.isEmpty {
+            SectionTitle(text: S.folders)
+            VStack(spacing: 0) {
+                ForEach(Array(vm.folderCards.enumerated()), id: \.element.id) { i, folder in
+                    if i > 0 { Hairline().padding(.leading, 54) }
+                    Button { vm.openPlaylist(folder) } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "folder.fill").font(.oxi(22)).foregroundStyle(Palette.accent).frame(width: 40)
+                            Text(folder.title).font(.oxi(17)).foregroundStyle(Palette.textPrimary).lineLimit(1)
+                            Spacer()
+                            Text(S.lists(folder.trackCount)).font(.oxi(14)).foregroundStyle(Palette.textSecondary)
+                            Image(systemName: "chevron.right").font(.oxi(13, weight: .semibold)).foregroundStyle(Palette.textTertiary)
+                        }
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.bottom, 22)
+        }
+        if !rules.isEmpty {
+            SectionTitle(text: S.smartLists)
+            LazyVGrid(columns: columns, spacing: 0) {
+                ForEach(rules) { list in
+                    PlaylistCard(playlist: list, coverUrl: nil) { vm.openPlaylist(list) }
+                        .contextMenu { FolderMenu(list: list) { onCreateFolder(list) } }
+                }
+            }
+        }
+        if !vm.folders.isEmpty || !rules.isEmpty, !loose.isEmpty { SectionTitle(text: S.yourPlaylists) }
         LazyVGrid(columns: columns, spacing: 0) {
-            if !vm.offline.isOffline { NewPlaylistCard(onClick: onCreate) }
-            ForEach(vm.playlists) { playlist in
+            ForEach(loose) { playlist in
                 PlaylistCard(playlist: playlist, coverUrl: vm.api.coverUrl(playlist)) { vm.openPlaylist(playlist) }
                     .contextMenu {
-                        if !vm.offline.isOffline && playlist.id != Offline.singlesId {
-                            Button(role: .destructive) { deleting = playlist } label: { Label(S.deletePlaylist, systemImage: "trash") }
+                        if playlist.id != Offline.singlesId {
+                            FolderMenu(list: playlist) { onCreateFolder(playlist) }
+                            if !vm.offline.isOffline {
+                                Button(role: .destructive) { deleting = playlist } label: { Label(S.deletePlaylist, systemImage: "trash") }
+                            }
                         }
                     }
             }
@@ -217,11 +323,8 @@ private struct HomeTab: View {
             if !vm.offline.isOffline, let singles = vm.offline.saved(Offline.singlesId) {
                 PlaylistCard(playlist: singles.list, coverUrl: nil, symbol: "arrow.down.circle.fill") { vm.openPlaylist(singles.list) }
             }
-            ForEach(vm.smartLists) { list in
-                PlaylistCard(playlist: list, coverUrl: nil, symbol: Self.symbol(list)) { vm.openPlaylist(list) }
-            }
         }
-        if vm.playlists.isEmpty && vm.homeLoaded && (vm.homeError != nil || (vm.offline.isOffline && vm.smartLists.isEmpty)) {
+        if vm.playlists.isEmpty && vm.homeLoaded && (vm.homeError != nil || (vm.offline.isOffline && rules.isEmpty)) {
             VStack(spacing: 0) {
                 EmptyText(vm.homeError ?? (vm.offline.isOffline ? S.offlineEmpty : S.noPlaylists))
                 if vm.homeError != nil {
@@ -236,12 +339,18 @@ private struct HomeTab: View {
     }
 }
 
-private struct PlaylistCard: View {
+struct PlaylistCard: View {
     @Environment(AppModel.self) private var vm
     let playlist: Playlist
     let coverUrl: URL?
     var symbol = "music.note"
+    var showYear = false
     let onClick: () -> Void
+
+    private var subtitle: String {
+        if showYear && playlist.year > 0 { return String(playlist.year) }
+        return playlist.artist.ifBlank(S.songs(playlist.trackCount))
+    }
 
     var body: some View {
         Button(action: onClick) {
@@ -256,32 +365,10 @@ private struct PlaylistCard: View {
                     .font(.oxi(15, weight: .medium))
                     .foregroundStyle(Palette.textPrimary)
                     .lineLimit(1)
-                Text(playlist.kind == .smart ? " " : playlist.artist.ifBlank(S.songs(playlist.trackCount)))
+                Text(subtitle)
                     .font(.oxi(13))
                     .foregroundStyle(Palette.textSecondary)
                     .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.bottom, 22)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(Bounce())
-    }
-}
-
-private struct NewPlaylistCard: View {
-    let onClick: () -> Void
-
-    var body: some View {
-        Button(action: onClick) {
-            VStack(alignment: .leading, spacing: 0) {
-                Palette.elevated
-                    .aspectRatio(1, contentMode: .fit)
-                    .overlay { Image(systemName: "plus").font(.oxi(40, weight: .medium)).foregroundStyle(Palette.accent) }
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                Spacer().frame(height: 8)
-                Text(S.newList).font(.oxi(15, weight: .medium)).foregroundStyle(Palette.accent)
-                Text(" ").font(.oxi(13))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, 22)
@@ -304,7 +391,16 @@ struct DetailScreen: View {
     @State private var renaming = false
     @State private var pickingCover = false
     @State private var reordering = false
+    @State private var editing: RuleList?
+    @State private var deletingRule = false
+    @State private var creatingFolder = false
     @State private var pickedCover: PhotosPickerItem?
+
+    private var optionsIcon: some View {
+        Image(systemName: "ellipsis.circle").font(.oxi(21, weight: .medium)).foregroundStyle(Palette.accent)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
 
     private func stopSearch() {
         searching = false
@@ -330,6 +426,23 @@ struct DetailScreen: View {
                         }
                         NavIcon(icon: "arrow.up.arrow.down", label: S.sortTitle) { sorting = true }
                     }
+                    if let header, vm.canFavorite(header) {
+                        let liked = vm.isFavorite(header)
+                        NavIcon(icon: liked ? "heart.fill" : "heart", label: liked ? S.unfavorite : S.favorite) { vm.toggleFavorite(header) }
+                    }
+                    if let header, header.kind == .rule {
+                        Menu {
+                            Button {
+                                if var rule = vm.rules.first(where: { $0.id == header.id }) {
+                                    if rule.rules.isEmpty { rule.rules = [.init()] }
+                                    editing = rule
+                                }
+                            } label: { Label(S.editRules, systemImage: "slider.horizontal.3") }
+                            FolderMenu(list: header) { creatingFolder = true }
+                            Button(role: .destructive) { deletingRule = true } label: { Label(S.deleteSmartList, systemImage: "trash") }
+                        } label: { optionsIcon }
+                            .accessibilityLabel(S.playlistOptions)
+                    }
                     if let header, isPlaylist, !vm.offline.isOffline {
                         Menu {
                             Button { renaming = true } label: { Label(S.rename, systemImage: "pencil") }
@@ -340,13 +453,10 @@ struct DetailScreen: View {
                             if !header.imageTag.isBlank {
                                 Button { vm.removeCover(header) } label: { Label(S.removeCover, systemImage: "photo.badge.minus") }
                             }
+                            FolderMenu(list: header) { creatingFolder = true }
                             Button(role: .destructive) { confirmDelete = true } label: { Label(S.deletePlaylist, systemImage: "trash") }
-                        } label: {
-                            Image(systemName: "ellipsis.circle").font(.oxi(21, weight: .medium)).foregroundStyle(Palette.accent)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(S.playlistOptions)
+                        } label: { optionsIcon }
+                            .accessibilityLabel(S.playlistOptions)
                     }
                 }
                 .frame(height: 44)
@@ -384,6 +494,7 @@ struct DetailScreen: View {
                                 onMore: vm.offline.isOffline ? nil : { onMore(track) },
                                 onClick: { vm.play(shown, i) }
                             )
+                            .trackSwipe(liked: vm.isFavorite(track), onQueue: { vm.addToQueue(track) }, onFavorite: { vm.toggleFavorite(track) })
                         }
                     }
                 } else {
@@ -415,6 +526,12 @@ struct DetailScreen: View {
         .sheet(isPresented: $reordering) {
             if let header { ReorderSheet(list: header) }
         }
+        .sheet(item: $editing) { RuleEditor(rule: $0, isNew: false) }
+        .background(Color.clear.nameDialog(isPresented: $creatingFolder, title: S.newFolder, hint: S.folderName) { vm.createFolder($0, with: vm.header) })
+        .background(Color.clear.alert(S.deleteQuestion(header?.title ?? ""), isPresented: $deletingRule) {
+            Button(S.cancel, role: .cancel) {}
+            Button(S.delete, role: .destructive) { if let id = vm.header?.id { vm.deleteRule(id) } }
+        } message: { Text(S.deleteSmartText) })
         .photosPicker(isPresented: $pickingCover, selection: $pickedCover, matching: .images)
         .onChange(of: pickedCover) { _, item in
             guard let item, let header = vm.header else { return }
@@ -450,7 +567,7 @@ struct DetailScreen: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(albums) { album in
-                            PlaylistCard(playlist: album, coverUrl: vm.api.coverUrl(album.id)) { vm.openAlbum(album) }
+                            PlaylistCard(playlist: album, coverUrl: vm.api.coverUrl(album.id), showYear: true) { vm.openOnTop(album) }
                                 .frame(width: 140)
                         }
                     }
@@ -504,7 +621,7 @@ struct DetailScreen: View {
             Spacer().frame(height: 2)
             let count = tracks?.count ?? header.trackCount
             let minutes = Int((header.duration / 60).rounded())
-            Text("\(S.songs(count)) · \(S.length(minutes))").font(.oxi(15)).foregroundStyle(Palette.textSecondary)
+            Text((header.year > 0 ? "\(String(header.year)) · " : "") + "\(S.songs(count)) · \(S.length(minutes))").font(.oxi(15)).foregroundStyle(Palette.textSecondary)
             DownloadStatus(listId: header.id)
             Spacer().frame(height: 18)
             let enabled = shown?.isEmpty == false

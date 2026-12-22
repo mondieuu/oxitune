@@ -27,11 +27,13 @@ ALBUMS = [("a1", "Gece Yolculuğu", "Ilgaz Deniz", (40, 90, 200)), ("a2", "Şehi
 NAMES = ["Işık", "Şarkı Bir", "Çınar", "İstasyon", "Öykü", "Ümit", "Gölge", "Yağmur", "Sabah", "Deniz", "Rüzgâr", "Akşam"]
 GENRES = ["Rock", "Pop", "Rock", "", "Pop", "Rock", "Caz", "Pop", "Rock", "", "Caz", "Rock"]
 ARTISTS = ["Ilgaz Deniz", "Ilgaz Deniz", "Ada Öz", "Ada Öz", "Ada Öz", "Kuzey Ay", "Kuzey Ay", "Mira Su", "Mira Su", "Ilgaz Deniz", "Efe Can", "Efe Can"]
+YEARS = {"a1": 2019, "a2": 2008, "a3": 2024}
 TRACKS = []
 for i, name in enumerate(NAMES):
     al = ALBUMS[i % 3]
     TRACKS.append({"Id": "t%02d" % i, "Name": name, "Type": "Audio", "Artists": [ARTISTS[i]], "AlbumArtist": al[2], "Album": al[1], "AlbumId": al[0],
-                   "AlbumPrimaryImageTag": "x", "ImageTags": {}, "RunTimeTicks": TICKS, "Genres": [GENRES[i]] if GENRES[i] else []})
+                   "AlbumPrimaryImageTag": "x", "ImageTags": {}, "RunTimeTicks": TICKS, "Genres": [GENRES[i]] if GENRES[i] else [], "ProductionYear": YEARS[al[0]],
+                   "DateCreated": "20%02d-0%d-01T10:00:00.0000000Z" % (24 + i % 3, 1 + i % 9)})
 BYID = {t["Id"]: t for t in TRACKS}
 PLAYLISTS = {"p1": {"Name": "Sabah Listesi", "items": [("e1", "t00"), ("e2", "t03"), ("e3", "t07"), ("e4", "t08")]},
              "p2": {"Name": "Yol", "items": [("e5", "t05"), ("e6", "t11")]}}
@@ -151,12 +153,16 @@ class H(BaseHTTPRequestHandler):
             if m.group(1) not in ("t03", "t00"): return self.send(404)
             synced = m.group(1) == "t03"
             return self.send(200, {"Lyrics": [dict({"Text": x}, **({"Start": int(i * 2.5 * 10_000_000)} if synced else {})) for i, x in enumerate(LYRICS)]})
+        if p == "/Artists":
+            names = sorted(set(ARTISTS))
+            return self.send(200, {"Items": [{"Id": "ar%d" % i, "Name": n, "UserData": {"IsFavorite": "ar%d" % i in FAVORITES}} for i, n in enumerate(names)]})
         if p == "/Items":
             kind = q.get("includeItemTypes", [""])[0]
             if kind == "Playlist":
                 return self.send(200, {"Items": [{"Id": i, "Name": pl["Name"], "ChildCount": len(pl["items"]), "RunTimeTicks": TICKS * len(pl["items"]), "ImageTags": ({"Primary": str(len(COVERS[i]))} if i in COVERS else {})} for i, pl in PLAYLISTS.items()]})
             if kind == "MusicAlbum":
-                return self.send(200, {"Items": [{"Id": a[0], "Name": a[1], "AlbumArtist": a[2], "ChildCount": 4, "RunTimeTicks": TICKS * 4} for a in ALBUMS]})
+                return self.send(200, {"Items": [{"Id": a[0], "Name": a[1], "AlbumArtist": a[2], "ChildCount": 4, "RunTimeTicks": TICKS * 4,
+                                                  "ProductionYear": YEARS[a[0]], "UserData": {"IsFavorite": a[0] in FAVORITES}} for a in ALBUMS]})
             items = sorted(TRACKS, key=lambda t: t["Name"])
             if "parentId" in q: items = [t for t in items if t["AlbumId"] == q["parentId"][0]]
             if "searchTerm" in q: items = [t for t in items if q["searchTerm"][0].lower() in (t["Name"] + " " + t["Artists"][0]).lower()]

@@ -12,6 +12,7 @@ struct OxituneApp: App {
             OxituneRoot()
                 .environment(vm)
                 .dismissesKeyboardOnTap()
+                .onOpenURL { vm.openLink($0) }
                 .preferredColorScheme(vm.theme == .system ? nil : (vm.theme == .light ? .light : .dark))
                 .tint(Palette.accent)
         }

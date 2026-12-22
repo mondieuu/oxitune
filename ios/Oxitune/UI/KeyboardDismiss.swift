@@ -40,6 +40,13 @@ private struct KeyboardDismisser: UIViewRepresentable {
             return nil
         }
 
+        /// Ad sorulan kutularda (UIAlertController) klavye kapanırsa kutu yer değiştirir ve "Oluştur"a basış boşa gider.
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            var top = window?.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            return !(top is UIAlertController)
+        }
+
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }
 }

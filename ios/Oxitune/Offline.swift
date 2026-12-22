@@ -196,7 +196,8 @@ final class Offline {
                 duration: list.reduce(0) { $0 + $1.duration },
                 kind: .album,
                 artist: artists.count == 1 ? artists[0] : "",
-                covers: [list[0].imageId]
+                covers: [list[0].imageId],
+                year: list[0].year
             )
         }.sorted { $0.title.lowercased() < $1.title.lowercased() }
     }
@@ -216,6 +217,8 @@ final class Offline {
         var seen = Set<String>()
         for t in content where seen.insert(t.id).inserted { ids.append(t.id) }
         var copy = list
+        copy.year = 0 // indekse yazılmaz; aynı içeriği değişmiş sanmayalım
+        copy.favorite = false
         copy.trackCount = ids.count
         copy.duration = content.reduce(0) { $0 + $1.duration }
         let entry = SavedList(list: copy, trackIds: ids, quality: quality)
@@ -411,7 +414,8 @@ final class Offline {
         let json: Json = [
             "tracks": tracks.values.map { t -> Json in
                 ["id": t.id, "title": t.title, "artist": t.artist, "album": t.album,
-                 "albumId": t.albumId, "imageId": t.imageId, "genre": t.genre, "duration": t.duration, "gain": t.gain]
+                 "albumId": t.albumId, "imageId": t.imageId, "genre": t.genre, "duration": t.duration, "gain": t.gain,
+                 "year": t.year, "played": t.played, "added": t.added, "lastPlayed": t.lastPlayed]
             },
             "lists": lists.map { s -> Json in
                 ["id": s.list.id, "title": s.list.title, "kind": s.list.kind.rawValue,
@@ -438,7 +442,7 @@ final class Offline {
             let track = Track(
                 id: o.str("id"), title: o.str("title"), artist: o.str("artist"), album: o.str("album"),
                 imageId: o.str("imageId"), duration: o.num("duration"), genre: realGenre(o.str("genre")), albumId: o.str("albumId"),
-                gain: o.num("gain")
+                gain: o.num("gain"), year: o.int("year"), played: o.int("played"), added: o.str("added"), lastPlayed: o.str("lastPlayed")
             )
             tracks[track.id] = track
         }

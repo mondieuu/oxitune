@@ -27,6 +27,22 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Paylaştığın şarkı kartını Fotoğraflar'a kaydetmek için.</string>
+	<key>OxituneShared</key>
+	<string>$(AppIdentifierPrefix)$(OXITUNE_BUNDLE_ID).shared</string>
+	<!-- Widget'tan açılan sayfalar: oxitune://now, oxitune://album?id=… -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>oxitune</string>
+			</array>
+		</dict>
+	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<!-- Jellyfin sunucusuna ev ağında http ile bağlanılır (Android'deki usesCleartextTraffic karşılığı). -->

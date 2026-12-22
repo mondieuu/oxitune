@@ -90,6 +90,23 @@ final class Prefs {
         set { sp.set(newValue, forKey: "outbox") }
     }
 
+    func strings(_ key: String) -> [String] { sp.stringArray(forKey: key) ?? [] }
+    func setStrings(_ key: String, _ value: [String]) { sp.set(value, forKey: key) }
+
+    /// Kullanıcıya özel, telefonda tutulan kayıtlar (akıllı listeler, klasörler). Çıkış yapılınca silinmez, hesaba dönünce geri gelir.
+    func load<T: Decodable>(_ key: String, _ type: T.Type) -> T? {
+        sp.data(forKey: "\(key)_\(userId)").flatMap { try? JSONDecoder().decode(type, from: $0) }
+    }
+
+    func save<T: Encodable>(_ key: String, _ value: T) {
+        if let data = try? JSONEncoder().encode(value) { sp.set(data, forKey: "\(key)_\(userId)") }
+    }
+
+    var haptics: Bool {
+        get { sp.object(forKey: "haptics") as? Bool ?? true }
+        set { sp.set(newValue, forKey: "haptics") }
+    }
+
     /// Son bilinen favoriler; çevrimdışıyken kalpler buradan dolar.
     var favoriteIds: [String] {
         get { sp.stringArray(forKey: "favorite_ids") ?? [] }

@@ -5,7 +5,7 @@ import UIKit
 
 enum Session { case loading, loggedOut, loggedIn }
 
-enum Tab: Int, CaseIterable { case playlists, albums, artists, songs, genres }
+enum Tab: Int, CaseIterable { case home, playlists, albums, artists, songs, genres }
 
 /// Bütün uygulama durumu (Android'deki MainViewModel karşılığı).
 @MainActor
@@ -16,7 +16,9 @@ final class AppModel {
     let offline: Offline
     let player: Player
     @ObservationIgnored private(set) var upload: Upload!
-    @ObservationIgnored private var outbox: Outbox!
+    @ObservationIgnored fileprivate var outbox: Outbox!
+    @ObservationIgnored fileprivate let widget = WidgetFeed()
+    @ObservationIgnored fileprivate var pendingAlbum: String?
     @ObservationIgnored private var moveJob: Task<Void, Never>?
 
     func openUpload() {
@@ -33,7 +35,7 @@ final class AppModel {
 
     // MARK: Kitaplık
     private(set) var playlists: [Playlist] = []
-    private(set) var albums: [Playlist] = []
+    private(set) var albums: [Playlist] = [] { didSet { rebuildHome() } }
     private(set) var songs: [Track] = []
     private(set) var genres: [Playlist] = []
     private(set) var artists: [Playlist] = []
@@ -52,6 +54,18 @@ final class AppModel {
         let ids = Set(saved.map(\.id))
         return saved.filter { favorites.contains($0.id) } + offline.songs().filter { favorites.contains($0.id) && !ids.contains($0.id) }
     }
+    // Bunları yalnızca bu dosyadaki uzantı değiştirir.
+    fileprivate(set) var favoriteAlbums: Set<String> = []
+    fileprivate(set) var favoriteArtists: Set<String> = [] // fold edilmiş adlar
+    @ObservationIgnored fileprivate var artistIds: [String: String] = [:] // fold edilmiş ad → sunucudaki kimlik
+    fileprivate(set) var rules: [RuleList] = []
+    fileprivate(set) var ruleLists: [Playlist] = []
+    fileprivate(set) var folders: [Folder] = []
+    fileprivate(set) var recentAlbums: [Playlist] = []
+    fileprivate(set) var newAlbums: [Playlist] = []
+    fileprivate(set) var recentSearches: [String] = []
+    @ObservationIgnored fileprivate var history: [String] = []
+    fileprivate(set) var haptics = true
     private(set) var theme: Theme
     private(set) var streamQuality: Quality
     private(set) var normalize: Bool
@@ -62,7 +76,7 @@ final class AppModel {
     private(set) var coverBusy = false
     var updateNotice: UpdateNotice?
     private(set) var checkingUpdate = false
-    var tab = Tab.playlists
+    var tab = Tab.home
     var settingsOpen = false
     var adderOpen = false // açık listeye şarkı ekleme ekranı
     private(set) var adding: Set<String> = [] // sunucuya eklenmekte olan parçalar
@@ -119,6 +133,12 @@ final class AppModel {
         player = Player(api: api, prefs: prefs)
         outbox = Outbox(api: api, prefs: prefs)
         favorites = Set(prefs.favoriteIds)
+        favoriteAlbums = Set(prefs.strings("favorite_albums"))
+        favoriteArtists = Set(prefs.strings("favorite_artists"))
+        recentSearches = prefs.strings("recent_searches")
+        history = prefs.strings("history")
+        haptics = prefs.haptics
+        Haptic.enabled = prefs.haptics
         theme = prefs.theme
         streamQuality = prefs.streamQuality
         normalize = prefs.normalize
@@ -134,6 +154,13 @@ final class AppModel {
             self.outbox.played(id)
             if !self.offline.isOffline { Task { await self.outbox.flush() } }
         }
+
+        player.onState = { [weak self] in
+            guard let self else { return }
+            if self.player.isPlaying, let track = self.player.current { self.noteHistory(track) }
+            self.updateWidget()
+        }
+        PlaybackBridge.handler = { [weak self] command in await self?.handle(command) }
 
         // Bağlantı kesilince ya da gelince beklemeden geçiş yap.
         Net.shared.onLost = { [weak self] in
@@ -157,6 +184,7 @@ final class AppModel {
                 session = .loggedOut
             } else {
                 session = .loggedIn
+                loadCollections()
                 player.restore()
                 loadHome()
             }
@@ -194,7 +222,7 @@ final class AppModel {
         homeLoaded = true
         onQueryChange(query)
         guard let open = header, open.id == openId else { return }
-        if let here = (playlists + albums + genres + artists + smartLists).first(where: { $0.id == open.id }) ?? offline.saved(open.id)?.list {
+        if let here = known(open.id) ?? offline.saved(open.id)?.list {
             openPlaylist(here)
         } else {
             openId = nil
@@ -262,6 +290,8 @@ final class AppModel {
             case .genre: found = genres.first { $0.id == saved.list.id }
             case .artist: found = artists.first { $0.id == saved.list.id }
             case .smart: found = Smart(saved.list)?.playlist
+            case .rule: found = ruleLists.first { $0.id == saved.list.id }
+            case .folder: found = nil
             }
             guard let list = found else { continue }
             let content = list.isLocal ? localTracks(list) : try await api.tracks(list)
@@ -284,8 +314,11 @@ final class AppModel {
     }
 
     /// Türün ya da sanatçının parçaları: kitaplıktaki şarkılardan süzülür.
-    private func localTracks(_ list: Playlist) -> [Track] {
-        list.kind == .artist
+    fileprivate func localTracks(_ list: Playlist) -> [Track] {
+        if list.kind == .rule {
+            return rules.first { $0.id == list.id }?.tracks(from: songs, favorites: favorites) ?? []
+        }
+        return list.kind == .artist
             ? songs.filter { $0.artistNames.contains(list.title) }
             : songs.filter { $0.genre.ifBlank(Self.other) == list.title }
     }
@@ -299,7 +332,7 @@ final class AppModel {
         do {
             playlists = try await api.playlists()
             showSongs(try await api.allTracks())
-            albums = try await api.albums()
+            try await loadAlbums()
             libraryLoadedAt = ProcessInfo.processInfo.systemUptime
             homeError = nil
             if let open = header, open.id == openId, open.kind == .smart { loadPlaylist(open) }
@@ -327,7 +360,7 @@ final class AppModel {
         let count = scanning ? 0 : try await api.trackCount()
         if scanning || count != songs.count {
             showSongs(try await api.allTracks())
-            albums = try await api.albums()
+            try await loadAlbums()
             libraryLoadedAt = now
             if !query.isBlank { await runSearch(query) }
             try await syncDownloads()
@@ -363,6 +396,7 @@ final class AppModel {
                 prefs.username = name
                 username = name
                 session = .loggedIn
+                loadCollections()
                 loadHome()
             } catch let e as ApiError {
                 failLogin(e.message.isEmpty ? S.signInFailed : e.message)
@@ -405,13 +439,25 @@ final class AppModel {
         artists = []
         favorites = []
         prefs.favoriteIds = []
+        favoriteAlbums = []
+        favoriteArtists = []
+        artistIds = [:]
+        prefs.setStrings("favorite_albums", [])
+        prefs.setStrings("favorite_artists", [])
+        rules = []
+        folders = []
+        ruleLists = []
+        history = []
+        prefs.setStrings("history", [])
+        clearRecentSearches()
+        widget.clear()
         outbox.clear()
         lyrics = nil
         lyricsFor = nil
         settingsOpen = false
         upload.close()
         adderOpen = false
-        tab = .playlists
+        tab = .home
         homeLoaded = false
         query = ""
         results = []
@@ -421,7 +467,7 @@ final class AppModel {
 
     /// 401 gelirse oturum düşmüştür; giriş ekranına dön.
     @discardableResult
-    private func handle(_ e: ApiError) -> String? {
+    fileprivate func handle(_ e: ApiError) -> String? {
         if e.code == 401 {
             clearSession()
             return nil
@@ -447,12 +493,12 @@ final class AppModel {
                 // Çevrimdışıyken birikenler önce gönderilir ki gelen kitaplık onları içersin.
                 await outbox.flush()
                 showSongs(try await api.allTracks())
-                albums = try await api.albums()
+                try await loadAlbums()
                 libraryLoadedAt = ProcessInfo.processInfo.systemUptime
                 if wasOffline {
                     onQueryChange(query)
                     if let open = header, open.id == openId {
-                        openPlaylist((playlists + albums + genres).first { $0.id == open.id } ?? open)
+                        openPlaylist(known(open.id) ?? open)
                     }
                 }
                 try await syncDownloads()
@@ -518,6 +564,8 @@ final class AppModel {
             favorites = Set(list.filter(\.favorite).map(\.id))
             prefs.favoriteIds = Array(favorites)
         }
+        rebuildRules()
+        rebuildHome()
     }
 
     // MARK: - Favoriler, sıra, tek şarkı indirme
@@ -525,11 +573,13 @@ final class AppModel {
     func isFavorite(_ track: Track?) -> Bool { track.map { favorites.contains($0.id) } ?? false }
 
     func toggleFavorite(_ track: Track) {
+        Haptic.tap()
         let on = !favorites.contains(track.id)
         if offline.isOffline {
             // Telefonda hemen değişir; sunucuya bağlantı gelince gönderilir.
             if on { favorites.insert(track.id) } else { favorites.remove(track.id) }
             prefs.favoriteIds = Array(favorites)
+            rebuildRules()
             outbox.favorite(track.id, on)
             if let open = header, open.id == openId, Smart(open) == .favorites { loadPlaylist(open) }
             return toast(on ? S.favoriteAddedLater : S.favoriteRemovedLater)
@@ -540,6 +590,7 @@ final class AppModel {
             do {
                 try await api.setFavorite(track.id, on)
                 prefs.favoriteIds = Array(favorites)
+                rebuildRules()
                 toast(on ? S.favoriteAdded : S.favoriteRemoved)
                 if let open = header, open.id == openId, Smart(open) == .favorites { loadPlaylist(open) }
                 await syncFavorites()
@@ -551,11 +602,13 @@ final class AppModel {
     }
 
     func playNext(_ track: Track) {
+        Haptic.success()
         player.playNext(track)
         toast(S.willPlayNext)
     }
 
     func addToQueue(_ track: Track) {
+        Haptic.success()
         player.addToQueue(track)
         toast(S.addedToQueue)
     }
@@ -574,9 +627,7 @@ final class AppModel {
         guard let name = track.artistNames.first, let artist = artists.first(where: { $0.title == name }) else { return }
         nowOpen = false
         settingsOpen = false
-        tab = .artists
-        trail = []
-        openPlaylist(artist)
+        openOnTop(artist)
     }
 
     // MARK: - Görünüm ve çalma ayarları
@@ -651,6 +702,7 @@ final class AppModel {
     func chooseLanguage(_ language: Language) {
         prefs.language = language
         S.language = language
+        updateWidget()
     }
 
     func openPlaylist(_ playlist: Playlist) {
@@ -658,6 +710,10 @@ final class AppModel {
         header = playlist
         openId = playlist.id
         sort = prefs.sortOf(playlist.id)
+        if playlist.kind == .folder {
+            tracks = []
+            return
+        }
         if playlist.isLocal {
             tracks = localTracks(playlist)
             return
@@ -692,8 +748,9 @@ final class AppModel {
         }
     }
 
-    /// Sanatçı sayfasından albüm açar; geri dönünce yine sanatçı görünür.
-    func openAlbum(_ album: Playlist) {
+    /// Açık sayfanın üstüne yenisini açar (sanatçı → albüm, klasör → liste); geri dönünce önceki görünür.
+    func openOnTop(_ album: Playlist) {
+        if openId == album.id { return }
         let from = openId == nil ? nil : header
         openPlaylist(album)
         if let from { trail.append(from) }
@@ -703,7 +760,7 @@ final class AppModel {
     var artistAlbums: [Playlist] {
         guard let header, header.kind == .artist, let tracks else { return [] }
         let ids = Set(tracks.map(\.albumId))
-        return albums.filter { ids.contains($0.id) || $0.artist == header.title }
+        return albums.filter { ids.contains($0.id) || $0.artist == header.title }.stableSorted({ $0.year }, by: >)
     }
 
     func closePlaylist() {
@@ -829,7 +886,8 @@ final class AppModel {
         let lists = playlists.filter { $0.id != Offline.singlesId && matches(query, $0.title) }
         let foundAlbums = albums.filter { matches(query, "\($0.title) \($0.artist)") }
         let foundArtists = artists.filter { matches(query, $0.title) }
-        return Array(foundArtists.prefix(6)) + Array(foundAlbums.prefix(8)) + Array(lists.prefix(6))
+        let foundRules = ruleLists.filter { matches(query, $0.title) }
+        return Array(foundArtists.prefix(6)) + Array(foundAlbums.prefix(8)) + Array((lists + foundRules).prefix(6))
     }
 
     func removeFromPlaylist(_ playlist: Playlist, _ track: Track) {
@@ -905,7 +963,9 @@ final class AppModel {
         edit(S.deleted(playlist.title)) { [self] in
             try await api.deletePlaylist(playlist)
             offline.remove(playlist.id)
-            if openId == playlist.id { openId = nil }
+            for i in folders.indices { folders[i].lists.removeAll { $0 == playlist.id } }
+            saveFolders()
+            if openId == playlist.id { closePlaylist() }
         }
     }
 
@@ -940,6 +1000,261 @@ final class AppModel {
 
     func play(_ list: [Track], _ index: Int, shuffleOn: Bool? = nil) {
         player.play(list, index, shuffleOn: shuffleOn)
+    }
+}
+
+// MARK: - Albüm ve sanatçı favorileri, ana sayfa, akıllı listeler, klasörler
+
+extension AppModel {
+    /// Kimliği verilen listenin güncel hâli.
+    func known(_ id: String) -> Playlist? {
+        (playlists + albums + genres + artists + smartLists + ruleLists + folderCards).first { $0.id == id }
+    }
+
+    func loadCollections() {
+        rules = prefs.load("rules", [RuleList].self) ?? []
+        folders = prefs.load("folders", [Folder].self) ?? []
+        rebuildRules()
+    }
+
+    func loadAlbums() async throws {
+        let list = try await api.albums()
+        favoriteAlbums = Set(list.filter(\.favorite).map(\.id))
+        prefs.setStrings("favorite_albums", Array(favoriteAlbums))
+        albums = list
+        // Sanatçı kayıtları yalnızca favorilemek için gerekir; gelmezse gerisi çalışır.
+        guard let info = try? await api.artistInfo() else { return }
+        artistIds = Dictionary(info.map { (fold($0.name), $0.id) }, uniquingKeysWith: { a, _ in a })
+        favoriteArtists = Set(info.filter(\.favorite).map { fold($0.name) })
+        prefs.setStrings("favorite_artists", Array(favoriteArtists))
+    }
+
+    func canFavorite(_ list: Playlist) -> Bool {
+        list.kind == .album || (list.kind == .artist && (artistIds[fold(list.title)] != nil))
+    }
+
+    func isFavorite(_ list: Playlist) -> Bool {
+        list.kind == .album ? favoriteAlbums.contains(list.id) : list.kind == .artist && favoriteArtists.contains(fold(list.title))
+    }
+
+    func toggleFavorite(_ list: Playlist) {
+        guard let id = list.kind == .album ? list.id : artistIds[fold(list.title)] else { return }
+        Haptic.tap()
+        let on = !isFavorite(list)
+        setFavorite(list, on)
+        if offline.isOffline {
+            outbox.favorite(id, on)
+            return toast(on ? S.favoriteAddedLater : S.favoriteRemovedLater)
+        }
+        Task {
+            do {
+                try await api.setFavorite(id, on)
+                toast(on ? S.favoriteAdded : S.favoriteRemoved)
+            } catch let e as ApiError {
+                setFavorite(list, !on)
+                if let message = handle(e) { toast(message) }
+            } catch {}
+        }
+    }
+
+    private func setFavorite(_ list: Playlist, _ on: Bool) {
+        if list.kind == .album {
+            if on { favoriteAlbums.insert(list.id) } else { favoriteAlbums.remove(list.id) }
+            prefs.setStrings("favorite_albums", Array(favoriteAlbums))
+        } else {
+            let key = fold(list.title)
+            if on { favoriteArtists.insert(key) } else { favoriteArtists.remove(key) }
+            prefs.setStrings("favorite_artists", Array(favoriteArtists))
+        }
+    }
+
+    var favoriteCards: [Playlist] { artists.filter(isFavorite) + albums.filter(isFavorite) }
+
+    // MARK: Ana sayfa
+
+    /// Rafları kurar: son çalınan albümler (önce bu telefondaki geçmiş, sonra sunucununki) ve son eklenen albümler.
+    func rebuildHome() {
+        let byAlbum = Dictionary(albums.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let byId = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var seen = Set<String>()
+        var recent: [Playlist] = []
+        let played = history.compactMap { byId[$0] } + songs.filter { !$0.lastPlayed.isEmpty }.stableSorted({ $0.lastPlayed }, by: >)
+        for track in played where recent.count < 12 {
+            if let album = byAlbum[track.albumId], seen.insert(album.id).inserted { recent.append(album) }
+        }
+        recentAlbums = recent
+        var newest: [String: String] = [:]
+        for track in songs where !track.added.isEmpty { newest[track.albumId] = max(newest[track.albumId] ?? "", track.added) }
+        newAlbums = Array(albums.filter { newest[$0.id] != nil }.stableSorted({ newest[$0.id] ?? "" }, by: >).prefix(12))
+        updateWidget()
+        if let id = pendingAlbum, let album = byAlbum[id] {
+            pendingAlbum = nil
+            openOnTop(album)
+        }
+    }
+
+    /// Çalmaya başlayan şarkıyı bu telefonun geçmişine yazar.
+    func noteHistory(_ track: Track) {
+        if history.first == track.id { return }
+        history.removeAll { $0 == track.id }
+        history.insert(track.id, at: 0)
+        history = Array(history.prefix(60))
+        prefs.setStrings("history", history)
+        rebuildHome()
+    }
+
+    // MARK: Widget
+
+    func updateWidget() {
+        guard session == .loggedIn else { return }
+        widget.publish(track: player.current, playing: player.isPlaying, recent: recentAlbums + newAlbums.filter { !recentAlbums.contains($0) }, api: api)
+    }
+
+    /// Widget'taki düğmeler. Uygulama kapalıyken basılırsa son sıra geri yüklenir ve oradan çalar.
+    fileprivate func handle(_ command: PlaybackBridge.Command) async {
+        guard prefs.token != nil else { return }
+        if player.current == nil { player.restore() }
+        switch command {
+        case .toggle: player.togglePlay()
+        case .next: player.next()
+        }
+    }
+
+    /// Widget'a dokununca gelen bağlantı. Yalnızca kitaplıkta bulunan bir albümü ya da çaları açar.
+    func openLink(_ url: URL) {
+        guard url.scheme == "oxitune" else { return }
+        switch url.host {
+        case "now":
+            if hasTrack { nowOpen = true }
+        case "album":
+            guard let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "id" })?.value else { return }
+            nowOpen = false
+            settingsOpen = false
+            if let album = albums.first(where: { $0.id == id }) { openOnTop(album) } else { pendingAlbum = id }
+        default: break
+        }
+    }
+
+    // MARK: Son aramalar
+
+    /// Arama bir sonuca götürünce kaydedilir; her harfte değil.
+    func rememberSearch() {
+        let text = query.trimmed
+        if text.count < 2 { return }
+        recentSearches = Array(([text] + recentSearches.filter { fold($0) != fold(text) }).prefix(8))
+        prefs.setStrings("recent_searches", recentSearches)
+    }
+
+    func clearRecentSearches() {
+        recentSearches = []
+        prefs.setStrings("recent_searches", [])
+    }
+
+    func chooseHaptics(_ on: Bool) {
+        haptics = on
+        prefs.haptics = on
+        Haptic.enabled = on
+        Haptic.tap()
+    }
+
+    /// Parçanın albümünü açar.
+    func album(of track: Track) -> Playlist? {
+        track.albumId.isBlank ? nil : albums.first { $0.id == track.albumId }
+    }
+
+    func openAlbum(of track: Track) {
+        guard let album = album(of: track) else { return }
+        nowOpen = false
+        settingsOpen = false
+        openOnTop(album)
+    }
+
+    // MARK: Akıllı listeler
+
+    func rebuildRules() {
+        ruleLists = rules.map { rule in
+            let list = rule.tracks(from: songs, favorites: favorites)
+            var seen = Set<String>()
+            var covers: [String] = []
+            for t in list where covers.count < 4 && seen.insert(t.imageId).inserted { covers.append(t.imageId) }
+            return Playlist(id: rule.id, title: rule.name, trackCount: list.count, duration: list.reduce(0) { $0 + $1.duration },
+                            kind: .rule, covers: covers)
+        }
+        if let open = header, open.id == openId, open.kind == .rule, let now = ruleLists.first(where: { $0.id == open.id }) {
+            header = now
+            tracks = localTracks(now)
+        }
+    }
+
+    func saveRule(_ rule: RuleList) {
+        var copy = rule
+        copy.name = rule.name.trimmed.ifBlank(S.smartList)
+        copy.rules = rule.rules.filter(\.isReady)
+        if let i = rules.firstIndex(where: { $0.id == rule.id }) { rules[i] = copy } else { rules.append(copy) }
+        prefs.save("rules", rules)
+        rebuildRules()
+        // İndirilmişse yeni içeriği de insin.
+        if let saved = offline.saved(copy.id), let list = ruleLists.first(where: { $0.id == copy.id }), !offline.isOffline {
+            offline.save(list, localTracks(list), saved.quality)
+            offline.startIfNeeded()
+        }
+    }
+
+    func deleteRule(_ id: String) {
+        rules.removeAll { $0.id == id }
+        prefs.save("rules", rules)
+        for i in folders.indices { folders[i].lists.removeAll { $0 == id } }
+        saveFolders()
+        offline.remove(id)
+        if openId == id { closePlaylist() }
+        rebuildRules()
+    }
+
+    // MARK: Klasörler
+
+    func saveFolders() { prefs.save("folders", folders) }
+
+    var folderCards: [Playlist] {
+        folders.map { Playlist(id: $0.id, title: $0.name, trackCount: content(of: $0).count, duration: 0, kind: .folder) }
+    }
+
+    /// Klasördeki listeler; sunucuda artık olmayanlar gösterilmez.
+    func content(of folder: Folder) -> [Playlist] {
+        let all = Dictionary((playlists + ruleLists).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return folder.lists.compactMap { all[$0] }
+    }
+
+    func folder(containing id: String) -> Folder? { folders.first { $0.lists.contains(id) } }
+
+    func createFolder(_ name: String, with list: Playlist? = nil) {
+        let clean = name.trimmed
+        if clean.isEmpty { return }
+        let folder = Folder(name: clean)
+        folders.append(folder)
+        if let list { move(list, to: folder.id) } else { saveFolders() }
+        toast(S.created(clean))
+    }
+
+    func renameFolder(_ id: String, _ name: String) {
+        guard let i = folders.firstIndex(where: { $0.id == id }), !name.isBlank else { return }
+        folders[i].name = name.trimmed
+        saveFolders()
+        if openId == id { header?.title = name.trimmed }
+    }
+
+    /// Klasör silinince içindeki listeler silinmez, dışarı çıkar.
+    func deleteFolder(_ id: String) {
+        folders.removeAll { $0.id == id }
+        saveFolders()
+        if openId == id { closePlaylist() }
+    }
+
+    /// folderId nil ise liste klasörden çıkarılır.
+    func move(_ list: Playlist, to folderId: String?) {
+        for i in folders.indices { folders[i].lists.removeAll { $0 == list.id } }
+        if let i = folders.firstIndex(where: { $0.id == folderId }) { folders[i].lists.append(list.id) }
+        saveFolders()
+        Haptic.tap()
     }
 }
 

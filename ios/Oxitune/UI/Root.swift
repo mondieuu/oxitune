@@ -230,7 +230,13 @@ struct MainScreen: View {
                     .accessibilityHidden(detailOpen || vm.settingsOpen || covered)
 
                 if detailOpen {
-                    DetailScreen(bottomPad: bottomPad) { menuFor = $0 }
+                    Group {
+                        if vm.header?.kind == .folder {
+                            FolderScreen(bottomPad: bottomPad)
+                        } else {
+                            DetailScreen(bottomPad: bottomPad) { menuFor = $0 }
+                        }
+                    }
                         .edgeSwipeBack { vm.closePlaylist() }
                         .id(vm.openId) // sanatçıdan albüme geçince kaydırma ve arama baştan başlasın
                         .accessibilityHidden(vm.settingsOpen || covered)
@@ -289,7 +295,7 @@ struct MainScreen: View {
 }
 
 /// Parçanın yanındaki ⋯ ile açılır: listeye ekle, açık listeden çıkar.
-private struct TrackMenu: View {
+struct TrackMenu: View {
     @Environment(AppModel.self) private var vm
     let track: Track
     let onDismiss: () -> Void
@@ -329,11 +335,22 @@ private struct TrackMenu: View {
                         onDismiss()
                     }
                 }
-                if vm.header?.kind != .artist || vm.openId == nil {
+                if vm.header?.kind != .artist || vm.openId == nil || vm.nowOpen {
                     MenuRow(text: S.goToArtist, color: Palette.textPrimary, icon: "person") {
                         onDismiss()
                         vm.openArtist(of: track)
                     }
+                }
+                if let album = vm.album(of: track), vm.openId != album.id || vm.nowOpen {
+                    MenuRow(text: S.goToAlbum, color: Palette.textPrimary, icon: "square.stack") {
+                        onDismiss()
+                        vm.openAlbum(of: track)
+                    }
+                }
+                MenuRow(text: S.shareSong, color: Palette.textPrimary, icon: "square.and.arrow.up") {
+                    onDismiss()
+                    // Menü kapanmadan paylaşım penceresi açılamaz.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { Share.song(track, cover: vm.api.coverUrl(track.imageId)) }
                 }
                 if let open {
                     MenuRow(text: S.removeFromThis, color: Palette.accent, icon: "minus.circle") {

@@ -3,10 +3,10 @@ import Foundation
 /// Açılabilen bir liste: Jellyfin çalma listesi, albüm ya da tür.
 struct Playlist: Hashable, Identifiable {
     /// artist ve genre sunucuda ayrı birer öğe değildir: şarkılardan türetilir. smart: sunucunun sıraladığı hazır listeler.
-    enum Kind: String { case playlist = "Playlist", album = "Album", genre = "Genre", artist = "Artist", smart = "Smart" }
+    enum Kind: String { case playlist = "Playlist", album = "Album", genre = "Genre", artist = "Artist", smart = "Smart", rule = "Rule", folder = "Folder" }
 
     /// Parçaları kitaplıktaki şarkılardan süzülen, kapağı da onlardan derlenen liste.
-    var isLocal: Bool { kind == .genre || kind == .artist }
+    var isLocal: Bool { kind == .genre || kind == .artist || kind == .rule }
 
     var id: String
     var title: String
@@ -16,6 +16,8 @@ struct Playlist: Hashable, Identifiable {
     var artist = "" // yalnızca albümde
     var imageTag = "" // kapak değişince sunucu yenisini verir; adrese eklenince eski kapak önbellekte kalmaz
     var covers: [String] = [] // yalnızca türde: kapağı oluşturan parçaların kapakları
+    var year = 0 // yalnızca albümde; 0 ise bilinmiyor
+    var favorite = false // yalnızca albümde, sunucudan geldiği an
 }
 
 struct Track: Hashable, Identifiable {
@@ -30,6 +32,11 @@ struct Track: Hashable, Identifiable {
     var entryId = "" // çalma listesindeki satırın kimliği; çıkarmak için gerekir
     var favorite = false
     var gain = 0.0 // ses dengeleme (dB); 0 ise bilinmiyor
+    // Akıllı listeler ve ana sayfa için
+    var year = 0
+    var played = 0 // çalma sayısı
+    var added = "" // kitaplığa eklendiği an (ISO)
+    var lastPlayed = ""
 
     /// "A, B" biçiminde birleşik yazılan sanatçıların tek tek adları.
     var artistNames: [String] { artist.components(separatedBy: ", ").map(\.trimmed).filter { !$0.isEmpty } }
@@ -362,8 +369,23 @@ final class Api {
                 trackCount: o.int("ChildCount"),
                 duration: ticks(o.num("RunTimeTicks")),
                 kind: .album,
-                artist: o.str("AlbumArtist")
+                artist: o.str("AlbumArtist"),
+                year: o.int("ProductionYear"),
+                favorite: o.obj("UserData")?.bool("IsFavorite") ?? false
             )
+        }
+    }
+
+    struct ArtistInfo {
+        var id: String
+        var name: String
+        var favorite: Bool
+    }
+
+    /// Sunucudaki sanatçı kayıtları; favorilemek için kimlikleri gerekir.
+    func artistInfo() async throws -> [ArtistInfo] {
+        try await get("/Artists", [("userId", prefs.userId)]).list("Items").map { o in
+            ArtistInfo(id: o.str("Id"), name: o.str("Name"), favorite: o.obj("UserData")?.bool("IsFavorite") ?? false)
         }
     }
 
@@ -374,7 +396,7 @@ final class Api {
             ("includeItemTypes", "Audio"),
             ("recursive", "true"),
             ("sortBy", "SortName"),
-            ("fields", "Genres"),
+            ("fields", "Genres,DateCreated"),
         ]).list("Items").map(parseTrack)
     }
 
@@ -396,6 +418,8 @@ final class Api {
             return try await allTracks().filter { $0.genre == playlist.title }
         case .artist:
             return try await allTracks().filter { $0.artistNames.contains(playlist.title) }
+        case .rule, .folder:
+            return [] // telefonda durur; sunucudan istenmez
         case .smart:
             guard let smart = Smart(playlist) else { return [] }
             return try await smartTracks(smart)
@@ -568,7 +592,11 @@ final class Api {
             albumId: albumId,
             entryId: o.str("PlaylistItemId"),
             favorite: o.obj("UserData")?.bool("IsFavorite") ?? false,
-            gain: (o["NormalizationGain"] as? NSNumber)?.doubleValue ?? 0
+            gain: (o["NormalizationGain"] as? NSNumber)?.doubleValue ?? 0,
+            year: o.int("ProductionYear"),
+            played: o.obj("UserData")?.int("PlayCount") ?? 0,
+            added: o.str("DateCreated"),
+            lastPlayed: o.obj("UserData")?.str("LastPlayedDate") ?? ""
         )
     }
 
