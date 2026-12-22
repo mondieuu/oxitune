@@ -2770,7 +2770,7 @@ dependencies = [
 
 [[package]]
 name = "oxitune"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "eframe",
  "egui_extras",
@@ -2786,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "oxitune-core"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "lofty",
  "rodio",
@@ -2798,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "oxitune-installer"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "eframe",
  "miniz_oxide 0.8.9",
@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "oxitune-plugins"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "native-tls",
  "oxitune-core",

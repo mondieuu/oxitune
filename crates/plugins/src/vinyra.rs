@@ -966,6 +966,8 @@ fn download_args(tools: &Tools, options: &Options, format: Format, name: &str) -
     add(&["--replace-in-metadata", "meta_artist", r"(?i)(\s*-\s*topic|vevo|\s+official)$", ""]);
     // Uzun video açıklaması yerine kaynağın adresi yazılır.
     add(&["--parse-metadata", "%(webpage_url)s:%(meta_comment)s", "--parse-metadata", "%(webpage_url)s:%(meta_description)s"]);
+    // YouTube'un kategorisi ("Music") müzik türü değildir; tür boş kalır ki gerçeği bulunabilsin.
+    add(&["--parse-metadata", ":(?P<meta_genre>)"]);
     args
 }
 
@@ -1116,6 +1118,7 @@ mod tests {
             assert_eq!(track.path, options.folder.join(format!("Aurora Vale - Afterglow.{}", format.ext())));
             assert!((track.duration_secs - 8.0).abs() < 0.3, "{format:?}: {}", track.duration_secs);
             assert_eq!((track.artist.as_str(), track.title.as_str()), ("Aurora Vale", "Afterglow"), "{format:?}");
+            assert_eq!(track.genre, "", "{format:?}");
             assert!(!options.temp.exists(), "geçici klasör silinmeli");
         }
         let files = std::fs::read_dir(dir.join("Müzik")).unwrap().count();
@@ -1185,6 +1188,14 @@ mod tests {
         assert_eq!(update_yt_dlp(&updated, &own), Ok(updated));
         assert!(!own.join("yt-dlp.new.exe").exists());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_youtube_category_is_not_written_as_a_genre() {
+        let tools = Tools { yt_dlp: "yok".into(), version: String::new(), ffmpeg: None };
+        let options = Options { folder: "a".into(), temp: "b".into(), format: Format::Mp3, uncensored: true };
+        let args = download_args(&tools, &options, Format::Mp3, "x");
+        assert!(args.windows(2).any(|a| a[0] == "--parse-metadata" && a[1] == ":(?P<meta_genre>)"));
     }
 
     #[test]

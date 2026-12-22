@@ -261,7 +261,8 @@ pub fn album_key(track: &Track) -> Option<String> {
 }
 
 fn genre_of(track: &Track) -> &str {
-    if track.genre.is_empty() {
+    // "Music", YouTube'dan inen dosyalardaki video kategorisidir; tür sayılmaz.
+    if track.genre.is_empty() || track.genre == "Music" {
         OTHER
     } else {
         &track.genre
