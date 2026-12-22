@@ -390,7 +390,7 @@ final class Offline {
         for o in json.list("tracks") {
             let track = Track(
                 id: o.str("id"), title: o.str("title"), artist: o.str("artist"), album: o.str("album"),
-                imageId: o.str("imageId"), duration: o.num("duration"), genre: o.str("genre"), albumId: o.str("albumId"),
+                imageId: o.str("imageId"), duration: o.num("duration"), genre: realGenre(o.str("genre")), albumId: o.str("albumId"),
                 gain: o.num("gain")
             )
             tracks[track.id] = track

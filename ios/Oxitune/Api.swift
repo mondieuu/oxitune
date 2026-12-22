@@ -547,7 +547,7 @@ final class Api {
             album: o.str("Album"),
             imageId: !ownImage && albumImage ? albumId : id,
             duration: ticks(o.num("RunTimeTicks")),
-            genre: (o["Genres"] as? [Any])?.first as? String ?? "",
+            genre: realGenre((o["Genres"] as? [Any])?.first as? String ?? ""),
             albumId: albumId,
             entryId: o.str("PlaylistItemId"),
             favorite: o.obj("UserData")?.bool("IsFavorite") ?? false,
@@ -557,3 +557,6 @@ final class Api {
 
     private func ticks(_ value: Double) -> Double { value / 10_000_000.0 }
 }
+
+/// "Music", YouTube'dan inen dosyalardaki video kategorisidir; tür sayılmaz.
+func realGenre(_ name: String) -> String { name == "Music" ? "" : name }

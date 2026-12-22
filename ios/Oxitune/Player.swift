@@ -496,7 +496,7 @@ final class Player {
               let json = try? JSONSerialization.jsonObject(with: data) as? Json else { return }
         let list = json.list("tracks").map { o in
             Track(id: o.str("id"), title: o.str("title"), artist: o.str("artist"), album: o.str("album"),
-                  imageId: o.str("imageId"), duration: o.num("duration"), genre: o.str("genre"), albumId: o.str("albumId"),
+                  imageId: o.str("imageId"), duration: o.num("duration"), genre: realGenre(o.str("genre")), albumId: o.str("albumId"),
                   gain: o.num("gain"))
         }
         let point = prefs.resumePoint
