@@ -66,6 +66,20 @@ enum S {
     static var sortTitle: String { t("Sırala", "Sort") }
     static var rename: String { t("Adını değiştir", "Rename") }
     static var save: String { t("Kaydet", "Save") }
+    static var favoriteAddedLater: String { t("Favorilere eklendi; bağlanınca sunucuya gönderilecek", "Added to favorites; it will sync when you're online") }
+    static var favoriteRemovedLater: String { t("Favorilerden çıkarıldı; bağlanınca sunucuya gönderilecek", "Removed from favorites; it will sync when you're online") }
+    static var searchAllHint: String { t("Şarkı, albüm, sanatçı, liste ara", "Search songs, albums, artists, playlists") }
+    static var reorder: String { t("Sırayı düzenle", "Edit order") }
+    static var reorderHint: String { t("Şarkıları sürükleyerek sırala.", "Drag songs to reorder them.") }
+    static var songsHeader: String { t("Şarkılar", "Songs") }
+    static func kindName(_ kind: Playlist.Kind) -> String {
+        switch kind {
+        case .album: return t("Albüm", "Album")
+        case .artist: return t("Sanatçı", "Artist")
+        case .genre: return t("Tür", "Genre")
+        default: return t("Çalma listesi", "Playlist")
+        }
+    }
     static var changeCover: String { t("Kapağı değiştir", "Change cover") }
     static var removeCover: String { t("Kapağı kaldır", "Remove cover") }
     static var coverChanged: String { t("Kapak değiştirildi", "Cover changed") }

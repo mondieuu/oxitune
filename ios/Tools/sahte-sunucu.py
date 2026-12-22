@@ -36,6 +36,7 @@ BYID = {t["Id"]: t for t in TRACKS}
 PLAYLISTS = {"p1": {"Name": "Sabah Listesi", "items": [("e1", "t00"), ("e2", "t03"), ("e3", "t07"), ("e4", "t08")]},
              "p2": {"Name": "Yol", "items": [("e5", "t05"), ("e6", "t11")]}}
 TOKEN = "mocktoken"
+COVERS = {}
 FAVORITES = {"t03"}
 PLAYED = []  # en son çalınan başta
 LYRICS = ["Sabah olur, yollar açılır", "Bir ses gelir uzaklardan", "", "İstasyonda bekler herkes", "Tren gelir, zaman durur", "Bir ışık yanar pencerede", "Ben hâlâ buradayım"]
@@ -64,6 +65,17 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"AccessToken": TOKEN, "User": {"Id": "u1", "Name": d.get("Username", "")}})
         if not (hdr or key): return self.send(401)
         if p == "/Sessions/Logout": return self.send(204, raw=b"")
+        m = re.match(r"^/Playlists/([^/]+)/Items/([^/]+)/Move/(\d+)$", p)
+        if m and m.group(1) in PLAYLISTS:
+            items = PLAYLISTS[m.group(1)]["items"]; row = [x for x in items if x[0] == m.group(2)]
+            if not row: return self.send(404)
+            items.remove(row[0]); items.insert(int(m.group(3)), row[0])
+            LOG.write("  tasindi %s -> %s: %s\n" % (m.group(2), m.group(3), [t for _, t in items])); LOG.flush()
+            return self.send(204, raw=b"")
+        m = re.match(r"^/UserPlayedItems/([^/]+)$", p)
+        if m and self.command == "POST":
+            PLAYED.insert(0, m.group(1)); LOG.write("  calindi %s tarih=%s\n" % (m.group(1), q.get("datePlayed", [""])[0])); LOG.flush()
+            return self.send(200, {"PlayCount": PLAYED.count(m.group(1))})
         if p == "/Users/Me": return self.send(200, {"Id": "u1", "Name": "deneme"})
         if p == "/Library/Media/Updated":
             # Gerçek yükleme hizmeti yeni dosyayı haber verir: Sanatçı/Albüm/Şarkı.mp3 kitaplığa eklenir.

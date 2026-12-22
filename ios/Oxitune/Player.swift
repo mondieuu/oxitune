@@ -33,6 +33,10 @@ final class Player {
     @ObservationIgnored private var currentItem: AVPlayerItem?
     /// Önceden yüklenen sıradaki parça (kesintisiz geçiş için).
     @ObservationIgnored private var preloaded: (pos: Int, item: AVPlayerItem, url: URL)?
+    /// Başladığı sunucuya bildirilememiş bir şarkı sonuna kadar çalınınca çağrılır. Jellyfin dinlemeyi
+    /// başlangıçta sayar; başlangıcı bildirilmiş şarkı burada yeniden sayılmamalı.
+    @ObservationIgnored var onUnreportedFinish: ((String) -> Void)?
+    @ObservationIgnored private var startedOffline = false
     @ObservationIgnored private var reported: String? // sunucuya "çalıyor" diye bildirilen parça
     @ObservationIgnored private var lastReport = 0.0
     @ObservationIgnored private var lastSaved = 0.0
@@ -446,17 +450,25 @@ final class Player {
 
     private func report(_ event: Api.PlaybackEvent) {
         guard let track = current else { return }
+        // Duraklatıp sürdürmek yeni bir dinleme değildir; ilk başlangıcın durumu geçerli kalır.
+        let begins = event == .start && reported != track.id
+        if begins { startedOffline = api.offline.isOffline }
         if event == .start { reported = track.id }
         guard reported == track.id else { return }
         lastReport = ProcessInfo.processInfo.systemUptime
         let (api, id, at, paused) = (api, track.id, position, !isPlaying)
-        Task { await api.report(event, trackId: id, position: at, paused: paused) }
+        Task {
+            let sent = await api.report(event, trackId: id, position: at, paused: paused)
+            // Bağlantı yeni kopmuş ve henüz fark edilmemişse başlangıç yine de ulaşmamıştır.
+            if begins && !sent && reported == id { startedOffline = true }
+        }
     }
 
     /// finished: parça sonuna kadar çalındı (sunucu "dinlendi" saysın diye konum sona çekilir).
     private func reportStopped(finished: Bool = false) {
         guard let id = reported else { return }
         reported = nil
+        if finished && startedOffline { onUnreportedFinish?(id) }
         let (api, at) = (api, finished ? max(duration, position) : position)
         Task { await api.report(.stopped, trackId: id, position: at, paused: true) }
     }

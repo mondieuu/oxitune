@@ -306,13 +306,14 @@ extension View {
 struct SearchField: View {
     let value: String
     var autoFocus = false
+    var hint = S.searchHint
     let onChange: (String) -> Void
     @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").font(.oxi(17)).foregroundStyle(Palette.textSecondary)
-            TextField("", text: Binding(get: { value }, set: onChange), prompt: Text(S.searchHint).foregroundStyle(Palette.textSecondary))
+            TextField("", text: Binding(get: { value }, set: onChange), prompt: Text(hint).foregroundStyle(Palette.textSecondary))
                 .font(.oxi(17))
                 .foregroundStyle(Palette.textPrimary)
                 .tint(Palette.accent)

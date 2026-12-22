@@ -84,6 +84,18 @@ final class Prefs {
         set { sp.set(newValue, forKey: "resume_point") }
     }
 
+    /// Sunucuya gönderilmeyi bekleyen dinlemeler ve favori değişiklikleri.
+    var outbox: Data? {
+        get { sp.data(forKey: "outbox") }
+        set { sp.set(newValue, forKey: "outbox") }
+    }
+
+    /// Son bilinen favoriler; çevrimdışıyken kalpler buradan dolar.
+    var favoriteIds: [String] {
+        get { sp.stringArray(forKey: "favorite_ids") ?? [] }
+        set { sp.set(newValue, forKey: "favorite_ids") }
+    }
+
     var wifiOnly: Bool {
         get { sp.object(forKey: "wifi_only") as? Bool ?? true }
         set { sp.set(newValue, forKey: "wifi_only") }

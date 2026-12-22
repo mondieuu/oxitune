@@ -58,6 +58,10 @@ private struct HomeTab: View {
         }
         .scrollDismissesKeyboard(.immediately)
         .refreshable { await vm.refreshNow() }
+        .onChange(of: vm.openId) { _, id in
+            // Arama klavyesi açık kalıp açılan listenin altını örtmesin.
+            if id != nil { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+        }
         .alert(S.deleteQuestion(deleting?.title ?? ""), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button(S.cancel, role: .cancel) {}
             Button(S.delete, role: .destructive) {
@@ -89,7 +93,7 @@ private struct HomeTab: View {
             if vm.offline.isOffline {
                 Text(S.offlineBanner).font(.oxi(13, weight: .medium)).foregroundStyle(Palette.accent).padding(.bottom, 10)
             }
-            SearchField(value: selected ? vm.query : "") { vm.onQueryChange($0) }
+            SearchField(value: selected ? vm.query : "", hint: S.searchAllHint) { vm.onQueryChange($0) }
             Spacer().frame(height: 14)
             if !searching {
                 TabBar(selected: vm.tab) { vm.tab = $0 }
@@ -122,8 +126,34 @@ private struct HomeTab: View {
     }
 
     @ViewBuilder private var results: some View {
+        let lists = vm.foundLists
+        ForEach(lists) { list in
+            Button { vm.openPlaylist(list) } label: {
+                HStack(spacing: 12) {
+                    Artwork(url: list.kind == .album ? vm.api.coverUrl(list.id, size: 160) : list.kind == .playlist ? vm.api.coverUrl(list, size: 160) : list.covers.first.flatMap { vm.api.coverUrl($0, size: 160) },
+                            seed: list.title, corner: list.kind == .artist ? 24 : 6,
+                            symbol: list.kind == .artist ? "person.fill" : "music.note")
+                        .frame(width: 48, height: 48)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(S.title(list)).font(.oxi(17)).foregroundStyle(Palette.textPrimary).lineLimit(1)
+                        Text(list.kind == .album && !list.artist.isBlank ? "\(S.kindName(list.kind)) · \(list.artist)" : S.kindName(list.kind))
+                            .font(.oxi(13)).foregroundStyle(Palette.textSecondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.oxi(13, weight: .semibold)).foregroundStyle(Palette.textSecondary.opacity(0.6))
+                }
+                .padding(.vertical, 7)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(Bounce(scale: 0.98))
+            .accessibilityElement(children: .combine)
+        }
+        if !lists.isEmpty && !vm.results.isEmpty {
+            Text(S.songsHeader).font(.oxi(13, weight: .semibold)).foregroundStyle(Palette.textSecondary)
+                .padding(.top, 14).padding(.bottom, 2)
+        }
         rows(vm.results)
-        if vm.results.isEmpty { EmptyText(S.noResults) }
+        if vm.results.isEmpty && lists.isEmpty { EmptyText(S.noResults) }
     }
 
     @ViewBuilder private var songs: some View {
@@ -264,6 +294,7 @@ struct DetailScreen: View {
     @State private var sorting = false
     @State private var renaming = false
     @State private var pickingCover = false
+    @State private var reordering = false
     @State private var pickedCover: PhotosPickerItem?
 
     private func stopSearch() {
@@ -293,6 +324,9 @@ struct DetailScreen: View {
                     if let header, isPlaylist, !vm.offline.isOffline {
                         Menu {
                             Button { renaming = true } label: { Label(S.rename, systemImage: "pencil") }
+                            if (tracks?.count ?? 0) > 1 {
+                                Button { reordering = true } label: { Label(S.reorder, systemImage: "line.3.horizontal") }
+                            }
                             Button { pickingCover = true } label: { Label(S.changeCover, systemImage: "photo") }
                             if !header.imageTag.isBlank {
                                 Button { vm.removeCover(header) } label: { Label(S.removeCover, systemImage: "photo.badge.minus") }
@@ -367,6 +401,9 @@ struct DetailScreen: View {
                 vm.chooseSort(sort)
                 sorting = false
             }
+        }
+        .sheet(isPresented: $reordering) {
+            if let header { ReorderSheet(list: header) }
         }
         .photosPicker(isPresented: $pickingCover, selection: $pickedCover, matching: .images)
         .onChange(of: pickedCover) { _, item in
@@ -486,5 +523,51 @@ private struct SortSheet: View {
             .padding(.bottom, 24)
         }
         .oxituneSheet()
+    }
+}
+
+/// Çalma listesinin sırasını sürükleyerek değiştirme. Sunucudaki sıra gösterilir; seçili sıralama burada uygulanmaz.
+private struct ReorderSheet: View {
+    @Environment(AppModel.self) private var vm
+    @Environment(\.dismiss) private var dismiss
+    let list: Playlist
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(vm.tracks ?? [], id: \.entryId) { track in
+                        HStack(spacing: 12) {
+                            Artwork(url: vm.api.coverUrl(track.imageId, size: 120), seed: track.album, corner: 5).frame(width: 40, height: 40)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(track.title).font(.oxi(16)).foregroundStyle(Palette.textPrimary).lineLimit(1)
+                                Text(track.artist).font(.oxi(13)).foregroundStyle(Palette.textSecondary).lineLimit(1)
+                            }
+                        }
+                        .listRowBackground(Palette.fill)
+                    }
+                    .onMove { vm.moveInPlaylist(list, from: $0, to: $1) }
+                } footer: {
+                    Text(S.reorderHint)
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .scrollContentBackground(.hidden)
+            .background(Palette.elevated)
+            .navigationTitle(S.reorder)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(S.done) { dismiss() }.tint(Palette.accent)
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .onChange(of: vm.offline.isOffline) { _, off in if off { dismiss() } }
+        .onAppear {
+            // Sürüklenen sıra sunucudaki sıradır; ekrandaki liste de onu göstersin.
+            if vm.sort != .listOrder { vm.chooseSort(.listOrder) }
+        }
     }
 }

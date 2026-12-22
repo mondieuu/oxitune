@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 import UIKit
 
 enum Session { case loading, loggedOut, loggedIn }
@@ -15,6 +16,8 @@ final class AppModel {
     let offline: Offline
     let player: Player
     @ObservationIgnored private(set) var upload: Upload!
+    @ObservationIgnored private var outbox: Outbox!
+    @ObservationIgnored private var moveJob: Task<Void, Never>?
 
     func openUpload() {
         if offline.isOffline { toast(S.needsConnection) } else { upload.open() }
@@ -101,6 +104,8 @@ final class AppModel {
         self.api = api
         self.offline = offline
         player = Player(api: api, prefs: prefs)
+        outbox = Outbox(api: api, prefs: prefs)
+        favorites = Set(prefs.favoriteIds)
         theme = prefs.theme
         streamQuality = prefs.streamQuality
         normalize = prefs.normalize
@@ -110,6 +115,12 @@ final class AppModel {
         wifiOnly = prefs.wifiOnly
         ImageLoader.shared.authHeader = { [api] url in api.authHeader(for: url) }
         upload = Upload(api: api) { [weak self] in try? await self?.refresh() }
+        // Çevrimdışıyken biten dinlemeler bağlantı gelince sunucuya işlenir.
+        player.onUnreportedFinish = { [weak self] id in
+            guard let self else { return }
+            self.outbox.played(id)
+            if !self.offline.isOffline { Task { await self.outbox.flush() } }
+        }
 
         // Bağlantı kesilince ya da gelince beklemeden geçiş yap.
         Net.shared.onLost = { [weak self] in
@@ -275,6 +286,7 @@ final class AppModel {
 
     /// Çalma listelerini, parça sayısı değiştiyse albümleri ve şarkıları da yeniler.
     private func refresh() async throws {
+        await outbox.flush() // geçici hatayla kalanlar
         let latest = try await api.playlists()
         let changed = latest != playlists
         if changed {
@@ -367,6 +379,8 @@ final class AppModel {
         genres = []
         artists = []
         favorites = []
+        prefs.favoriteIds = []
+        outbox.clear()
         lyrics = nil
         lyricsFor = nil
         settingsOpen = false
@@ -405,6 +419,8 @@ final class AppModel {
                 playlists = latest
                 homeLoaded = true
                 homeError = nil
+                // Çevrimdışıyken birikenler önce gönderilir ki gelen kitaplık onları içersin.
+                await outbox.flush()
                 showSongs(try await api.allTracks())
                 albums = try await api.albums()
                 libraryLoadedAt = ProcessInfo.processInfo.systemUptime
@@ -415,6 +431,7 @@ final class AppModel {
                     }
                 }
                 try await syncDownloads()
+                offline.fetchMissingLyrics()
             } catch let e as ApiError {
                 if e.code == 0 { goOffline() } else { homeError = handle(e) }
             } catch {}
@@ -472,7 +489,10 @@ final class AppModel {
         }.stableSorted({ fold($0.title) }, by: { $0 < $1 })
 
         // Çevrimdışıyken sunucudaki favori bilgisi gelmez; son bilinen korunur.
-        if !offline.isOffline { favorites = Set(list.filter(\.favorite).map(\.id)) }
+        if !offline.isOffline {
+            favorites = Set(list.filter(\.favorite).map(\.id))
+            prefs.favoriteIds = Array(favorites)
+        }
     }
 
     // MARK: - Favoriler, sıra, tek şarkı indirme
@@ -480,13 +500,20 @@ final class AppModel {
     func isFavorite(_ track: Track?) -> Bool { track.map { favorites.contains($0.id) } ?? false }
 
     func toggleFavorite(_ track: Track) {
-        if offline.isOffline { return toast(S.needsConnection) }
         let on = !favorites.contains(track.id)
+        if offline.isOffline {
+            // Telefonda hemen değişir; sunucuya bağlantı gelince gönderilir.
+            if on { favorites.insert(track.id) } else { favorites.remove(track.id) }
+            prefs.favoriteIds = Array(favorites)
+            outbox.favorite(track.id, on)
+            return toast(on ? S.favoriteAddedLater : S.favoriteRemovedLater)
+        }
         // Önce ekranda değişir; sunucu reddederse geri alınır.
         if on { favorites.insert(track.id) } else { favorites.remove(track.id) }
         Task {
             do {
                 try await api.setFavorite(track.id, on)
+                prefs.favoriteIds = Array(favorites)
                 toast(on ? S.favoriteAdded : S.favoriteRemoved)
                 if let open = header, open.id == openId, Smart(open) == .favorites { loadPlaylist(open) }
             } catch let e as ApiError {
@@ -549,12 +576,19 @@ final class AppModel {
         guard let track = player.current, lyricsFor != track.id else { return }
         lyricsFor = track.id
         lyrics = nil
+        // İndirilmiş şarkının sözleri telefonda durur; çevrimdışıyken yalnızca onlar gösterilir.
+        let saved = offline.lyrics(track.id)
         if offline.isOffline {
-            lyrics = []
+            lyrics = saved ?? []
             return
         }
+        if let saved, !saved.isEmpty { lyrics = saved }
         Task {
-            let lines = (try? await api.lyrics(track.id)) ?? []
+            guard let lines = try? await api.lyrics(track.id) else {
+                if lyricsFor == track.id, lyrics == nil { lyrics = saved ?? [] }
+                return
+            }
+            offline.saveLyrics(track.id, lines)
             if lyricsFor == track.id { lyrics = lines }
         }
     }
@@ -719,6 +753,36 @@ final class AppModel {
                 if let message = handle(e) { toast(message) }
             } catch {}
         }
+    }
+
+    /// Açık çalma listesinde satırları taşır (List.onMove ile aynı anlam). Önce ekranda değişir.
+    func moveInPlaylist(_ playlist: Playlist, from source: IndexSet, to destination: Int) {
+        guard var list = tracks, let from = source.first, openId == playlist.id, list.indices.contains(from) else { return }
+        let moved = list[from]
+        list.move(fromOffsets: source, toOffset: destination)
+        guard let index = list.firstIndex(where: { $0.entryId == moved.entryId }), index != from, !moved.entryId.isEmpty else { return }
+        tracks = list
+        let previous = moveJob
+        moveJob = Task {
+            await previous?.value // art arda taşımalar sunucuya yapıldıkları sırayla gider
+            do {
+                try await api.movePlaylistItem(playlist.id, moved.entryId, to: index)
+                // İndirilmişse telefondaki kopyanın sırası da değişsin.
+                if let saved = offline.saved(playlist.id) { offline.save(saved.list, list, saved.quality) }
+            } catch let e as ApiError {
+                if let message = handle(e) { toast(message) }
+                if openId == playlist.id { loadPlaylist(playlist) } // sunucudaki gerçek sıraya dön
+            } catch {}
+        }
+    }
+
+    /// Aramayla eşleşen listeler, albümler ve sanatçılar (telefondaki kitaplıktan süzülür).
+    var foundLists: [Playlist] {
+        if query.isBlank { return [] }
+        let lists = playlists.filter { $0.id != Offline.singlesId && matches(query, $0.title) }
+        let foundAlbums = albums.filter { matches(query, "\($0.title) \($0.artist)") }
+        let foundArtists = artists.filter { matches(query, $0.title) }
+        return Array(foundArtists.prefix(6)) + Array(foundAlbums.prefix(8)) + Array(lists.prefix(6))
     }
 
     func removeFromPlaylist(_ playlist: Playlist, _ track: Track) {

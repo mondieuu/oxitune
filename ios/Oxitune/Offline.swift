@@ -34,8 +34,11 @@ final class Offline {
     @ObservationIgnored private let api: Api
     @ObservationIgnored private let prefs: Prefs
     @ObservationIgnored private let dir: URL
+    @ObservationIgnored private var lyricsJob: Task<Void, Never>?
     @ObservationIgnored private let audioDir: URL
     @ObservationIgnored private let coverDir: URL
+    /// İndirilen şarkıların sözleri; her şarkı için küçük bir JSON dosyası.
+    @ObservationIgnored private var lyricsDir: URL { dir.appendingPathComponent("lyrics", isDirectory: true) }
     @ObservationIgnored private let index: URL
 
     /// Sunucuya ulaşılamıyor; ekranda yalnızca indirilenler var.
@@ -70,6 +73,7 @@ final class Offline {
         index = root.appendingPathComponent("index.json")
         try? fm.createDirectory(at: audioDir, withIntermediateDirectories: true)
         try? fm.createDirectory(at: coverDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: root.appendingPathComponent("lyrics", isDirectory: true), withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? root.setResourceValues(values)
@@ -115,6 +119,47 @@ final class Offline {
     func fileUrl(_ trackId: String) -> URL? {
         guard done.contains(trackId), let name = files[trackId] else { return nil }
         return audioDir.appendingPathComponent(name)
+    }
+
+    /// Saklanan sözler; hiç alınmadıysa nil, şarkının sözü yoksa boş.
+    func lyrics(_ trackId: String) -> [LyricLine]? {
+        guard let data = try? Data(contentsOf: lyricsDir.appendingPathComponent(trackId + ".json")),
+              let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
+        return rows.map { LyricLine(time: ($0["t"] as? NSNumber)?.doubleValue, text: $0["x"] as? String ?? "") }
+    }
+
+    /// Yalnızca indirilmiş şarkıların sözleri saklanır.
+    func saveLyrics(_ trackId: String, _ lines: [LyricLine]) {
+        guard done.contains(trackId) else { return }
+        let rows: [[String: Any]] = lines.map { line in
+            var row: [String: Any] = ["x": line.text]
+            if let time = line.time { row["t"] = time }
+            return row
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: rows) {
+            try? data.write(to: lyricsDir.appendingPathComponent(trackId + ".json"), options: .atomic)
+        }
+    }
+
+    /// Sözleri henüz alınmamış indirilmiş şarkıların sözlerini sunucudan alır (eski indirmeler için de).
+    func fetchMissingLyrics() {
+        if lyricsJob != nil || isOffline { return }
+        let missing = done.filter { !FileManager.default.fileExists(atPath: lyricsDir.appendingPathComponent($0 + ".json").path) }
+        if missing.isEmpty { return }
+        lyricsJob = Task {
+            defer { lyricsJob = nil }
+            for id in missing {
+                if Task.isCancelled || isOffline { return }
+                // Bağlantı hatasında dur; sözü olmayan şarkı boş olarak kaydedilir ve yeniden sorulmaz.
+                do {
+                    saveLyrics(id, try await api.lyrics(id))
+                } catch let e as ApiError where e.code != 0 && e.code != 401 {
+                    continue
+                } catch {
+                    return
+                }
+            }
+        }
     }
 
     func cover(_ id: String) -> URL? { covers.contains(id) ? coverDir.appendingPathComponent(id) : nil }
@@ -212,6 +257,7 @@ final class Offline {
                 try? fm.removeItem(at: file)
             }
             files[id] = nil
+            try? fm.removeItem(at: lyricsDir.appendingPathComponent(id + ".json"))
         }
         done.formIntersection(wanted)
         failed.formIntersection(wanted)
@@ -305,6 +351,7 @@ final class Offline {
                 bytes += size(file)
                 done.insert(id)
                 Task { await fetchCover(track.imageId) }
+                Task { if let lines = try? await api.lyrics(id) { saveLyrics(id, lines) } }
             }
         } else if !ok {
             if let part { try? fm.removeItem(at: part) }

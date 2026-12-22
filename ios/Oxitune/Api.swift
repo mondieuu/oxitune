@@ -445,6 +445,16 @@ final class Api {
         }
     }
 
+    /// Çevrimdışı dinlenen şarkıyı sonradan "çalındı" diye işler: çalma sayısı artar, son çalınma tarihi yazılır.
+    func markPlayed(_ trackId: String, at date: Date) async throws {
+        let stamp = ISO8601DateFormatter().string(from: date)
+        do {
+            try await call("/UserPlayedItems/\(trackId)", post: [:], query: [("userId", prefs.userId), ("datePlayed", stamp)])
+        } catch let e as ApiError where e.code == 404 || e.code == 405 {
+            try await call("/Users/\(prefs.userId)/PlayedItems/\(trackId)", post: [:], query: [("datePlayed", stamp)])
+        }
+    }
+
     /// Şarkının sunucudaki sözleri; yoksa boş.
     func lyrics(_ trackId: String) async throws -> [LyricLine] {
         do {
@@ -460,9 +470,11 @@ final class Api {
 
     enum PlaybackEvent: String { case start = "", progress = "/Progress", stopped = "/Stopped" }
 
-    /// Çalınan şarkıyı sunucuya bildirir: çalma sayıları ve "son çalınanlar" buradan beslenir. Hata önemsenmez.
-    func report(_ event: PlaybackEvent, trackId: String, position: Double, paused: Bool) async {
-        guard !offline.isOffline, prefs.token != nil else { return }
+    /// Çalınan şarkıyı sunucuya bildirir: çalma sayıları ve "son çalınanlar" buradan beslenir.
+    /// - Returns: sunucuya ulaştıysa true
+    @discardableResult
+    func report(_ event: PlaybackEvent, trackId: String, position: Double, paused: Bool) async -> Bool {
+        guard !offline.isOffline, prefs.token != nil else { return false }
         let body: Json = [
             "ItemId": trackId,
             "PositionTicks": Int64(max(0, position) * 10_000_000),
@@ -470,7 +482,7 @@ final class Api {
             "CanSeek": true,
             "PlayMethod": "DirectStream",
         ]
-        _ = try? await call("/Sessions/Playing\(event.rawValue)", post: body)
+        return (try? await call("/Sessions/Playing\(event.rawValue)", post: body)) != nil
     }
 
     // MARK: Çalma listesi düzenleme
@@ -495,6 +507,11 @@ final class Api {
 
     func renamePlaylist(_ playlistId: String, _ name: String) async throws {
         try await call("/Playlists/\(playlistId)", post: ["Name": name])
+    }
+
+    /// Listedeki bir satırı yeni sırasına taşır (0 = en üst).
+    func movePlaylistItem(_ playlistId: String, _ entryId: String, to index: Int) async throws {
+        try await call("/Playlists/\(playlistId)/Items/\(entryId)/Move/\(index)", post: [:])
     }
 
     func addToPlaylist(_ playlistId: String, _ trackId: String) async throws {
