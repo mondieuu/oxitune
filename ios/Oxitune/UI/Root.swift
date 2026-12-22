@@ -218,7 +218,7 @@ struct MainScreen: View {
         @Bindable var vm = vm
         let detailOpen = vm.openId != nil
         let bottomPad: CGFloat = vm.hasTrack ? 96 : 24
-        let covered = vm.nowOpen || vm.upload.isOpen || vm.fetch.isOpen || (vm.adderOpen && detailOpen)
+        let covered = vm.nowOpen || vm.upload.isOpen || (vm.adderOpen && detailOpen)
 
         GeometryReader { geo in
             ZStack(alignment: .bottom) {
@@ -253,15 +253,11 @@ struct MainScreen: View {
                 }
 
                 if vm.adderOpen && detailOpen {
-                    AddSongsScreen().accessibilityHidden(vm.nowOpen || vm.upload.isOpen || vm.fetch.isOpen).transition(.move(edge: .bottom)).zIndex(4)
+                    AddSongsScreen().accessibilityHidden(vm.nowOpen || vm.upload.isOpen).transition(.move(edge: .bottom)).zIndex(4)
                 }
 
                 if vm.upload.isOpen {
                     UploadScreen().accessibilityHidden(vm.nowOpen).transition(.move(edge: .bottom)).zIndex(5)
-                }
-
-                if vm.fetch.isOpen {
-                    SongFetchScreen().accessibilityHidden(vm.nowOpen).transition(.move(edge: .bottom)).zIndex(5)
                 }
 
                 if vm.nowOpen {
@@ -273,7 +269,6 @@ struct MainScreen: View {
             .animation(.ios, value: vm.hasTrack && !vm.nowOpen)
             .animation(.ios, value: vm.adderOpen)
             .animation(.ios, value: vm.upload.isOpen)
-            .animation(.ios, value: vm.fetch.isOpen)
             .animation(.ios, value: vm.nowOpen)
         }
         .sheet(item: $menuFor) { track in

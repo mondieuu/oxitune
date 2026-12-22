@@ -162,44 +162,6 @@ enum S {
 
     // Şarkı yükleme
     static var library: String { t("Kitaplık", "Library") }
-    static var fetchSongs: String { t("Şarkı indir (Vinyra)", "Download songs (Vinyra)") }
-    static var fetchHint: String { t("Her satıra bir şarkı adı yaz ya da YouTube / Spotify bağlantısı yapıştır. Çalma listesi bağlantıları da olur.", "Write one song per line, or paste a YouTube or Spotify link. Playlist links work too.") }
-    static var fetchExample: String { t("tarkan kuzu kuzu\nbarış manço dağlar dağlar\nhttps://youtube.com/playlist?list=…", "queen bohemian rhapsody\ndaft punk get lucky\nhttps://youtube.com/playlist?list=…") }
-    static var fetchList: String { t("Şarkı listesi", "Song list") }
-    static var paste: String { t("Yapıştır", "Paste") }
-    static var fetchAddTo: String { t("Eklenecek liste", "Add to playlist") }
-    static var fetchStart: String { t("İndir", "Download") }
-    static var fetchWhere: String { t("Şarkılar evdeki bilgisayara iner ve kitaplığına eklenir; telefona değil.", "Songs are downloaded by your home computer and added to your library, not to this phone.") }
-    static var fetchPreparing: String { t("Hazırlanıyor…", "Preparing…") }
-    static var fetchOpening: String { t("Çalma listesi açılıyor…", "Opening the playlist…") }
-    static var fetchStop: String { t("Durdur", "Stop") }
-    static var fetchStopping: String { t("Durduruluyor…", "Stopping…") }
-    static var fetchAgain: String { t("Yeni liste", "New list") }
-    static var fetchBackground: String { t("Bu ekranı ya da uygulamayı kapatabilirsin; indirme bilgisayarda sürer.", "You can close this screen or the app; the download continues on the computer.") }
-    static var fetchNoTools: String { t("Bilgisayarda yt-dlp bulunamadı. Masaüstü Oxitune'da Şarkı indir'i bir kez açıp araçları kur.", "yt-dlp was not found on the computer. Open Download songs once in desktop Oxitune to install the tools.") }
-    static var fetchOldService: String { t("Bilgisayardaki yükleme hizmeti şarkı indirmeyi bilmiyor; güncellenmesi gerekiyor.", "The upload service on the computer does not support downloading songs yet; it needs an update.") }
-    static var fetchTooLong: String { t("Liste çok uzun. Daha kısa parçalar hâlinde gönder.", "The list is too long. Send it in smaller parts.") }
-    static var fetchLost: String { t("İndirmenin durumu artık okunamıyor; hizmet yeniden başlamış olabilir.", "The download can no longer be followed; the service may have restarted.") }
-    static func fetchLines(_ n: Int) -> String { t("\(n) satır", n == 1 ? "1 line" : "\(n) lines") }
-    static func fetchProgress(_ done: Int, _ all: Int) -> String { t("\(done) / \(all) şarkı", "\(done) of \(all) songs") }
-    static func fetchSummary(_ done: Int, _ failed: Int) -> String {
-        failed == 0 ? t("\(done) şarkı kitaplığına eklendi", done == 1 ? "1 song added to your library" : "\(done) songs added to your library")
-            : t("\(done) şarkı eklendi, \(failed) şarkı indirilemedi", "\(done) added, \(failed) failed")
-    }
-    static func fetchState(_ row: FetchRow) -> String {
-        switch row.state {
-        case .waiting: return t("Sırada", "Waiting")
-        case .searching: return t("Aranıyor…", "Searching…")
-        case .downloading: return t("İniyor · %\(row.percent)", "Downloading · \(row.percent)%")
-        case .converting: return t("Dönüştürülüyor…", "Converting…")
-        case .saving: return t("Bilgileri bulunuyor…", "Finding info…")
-        case .adding: return t("Kitaplığa ekleniyor…", "Adding to the library…")
-        case .done: return row.unlisted ? t("Kitaplığa eklendi; listeye eklenemedi", "Added to the library, but not to the playlist") : t("Eklendi", "Added")
-        case .exists: return row.unlisted ? t("Kitaplıkta zaten vardı", "Already in the library") : t("Kitaplıkta zaten vardı", "Already in the library")
-        case .failed: return row.error.isEmpty ? t("İndirilemedi", "Failed") : row.error
-        case .cancelled: return t("Durduruldu", "Stopped")
-        }
-    }
     static var uploadSong: String { t("Şarkı yükle", "Upload a song") }
     static var close: String { t("Kapat", "Close") }
     static var uploadHint: String { t("Telefonundaki bir ses dosyasını kitaplığına ekle. Sanatçı, albüm ve kapak internetten bulunur.", "Add an audio file from your phone to your library. Artist, album and cover are found online.") }

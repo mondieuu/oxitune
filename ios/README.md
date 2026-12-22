@@ -15,7 +15,6 @@ Uygulamada gömülü bir sunucu yoktur: ilk açılışta kendi Jellyfin adresini
 - Listeleri ya da tek şarkıları telefona indirme (96 / 128 / 192 kbps mp3 ya da orijinal dosya) ve çevrimdışı dinleme
 - Mobil veride akış kalitesi seçimi
 - Çalma listesi oluşturma, yeniden adlandırma, silme, kapak değiştirme, şarkı ekleme ve çıkarma
-- Şarkı indir (Vinyra): şarkı adı ya da YouTube / Spotify bağlantısı yaz, evdeki bilgisayar indirip kitaplığa eklesin (bilgisayarda Oxitune yükleme hizmeti ve yt-dlp gerekir)
 - Koyu ve açık tema; Türkçe ve İngilizce
 - Güncelleme denetimi: yeni sürüm çıktığını haber verir (kurulum yine Xcode ile yapılır)
 
