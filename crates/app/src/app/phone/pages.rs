@@ -3,23 +3,25 @@
 use std::path::Path;
 
 use eframe::egui::{self, pos2, vec2, Align2, Area, Color32, Id, Key, Order, Rect, ScrollArea, Sense, Ui};
-use oxitune_core::plugin::lock;
-use oxitune_core::{fmt_time, tr, trf, Lang, Repeat};
+use oxitune_core::{fmt_time, tr, trf, Lang, Repeat, RuleField, RuleOrder, Track};
+use oxitune_plugins::jellyfin::ListOp;
 
 use super::draw::*;
-use super::screens::{column, nav_back, visible, SIDE};
-use super::{album_key, quality_text, size_text, songs_text, Confirm, ListId, NameFor, Sheet, Sort, Tab, View, QUALITIES, QUEUE, TOAST_SECS};
-use crate::app::settings::VERSION;
+use super::rules::{limit_text, LIMITS};
+use super::screens::{column, visible, SIDE};
+use super::{
+    album_key, quality_text, size_text, songs_text, Confirm, ListId, NameFor, Pick, ShareCard, Sheet, Sort, Tab, View, OTHER, QUALITIES,
+    QUEUE, TOAST_SECS,
+};
 use crate::app::upload::{Stage, Target};
-use crate::app::{install_fonts, App, LibAction, PlayState};
-use crate::theme::{self, ThemeKind};
+use crate::app::{App, PlayState, Sleep, CROSSFADE_CHOICES, SLEEP_CHOICES_MIN};
+use crate::theme::ThemeKind;
 
-const SETTINGS_W: f32 = 640.0;
 const UPLOAD_W: f32 = 480.0;
 const SHEET_W: f32 = 560.0;
 const SHEET_ROW: f32 = 50.0;
 
-/// Ayar gruplarını yukarıdan aşağıya dizer.
+/// Ayar gruplarını yukarıdan aşağıya dizer (Vinyra ekranı kullanır).
 pub(super) struct Settings<'a> {
     pub ui: &'a Ui,
     pub x0: f32,
@@ -41,13 +43,6 @@ impl<'a> Item<'a> {
         Item { title, checked, tappable: true, ..Default::default() }
     }
 
-    fn action(title: &'a str) -> Self {
-        Item { title, accent: true, tappable: true, ..Default::default() }
-    }
-
-    fn info(title: &'a str, value: &'a str) -> Self {
-        Item { title, value, ..Default::default() }
-    }
 }
 
 impl Settings<'_> {
@@ -108,212 +103,6 @@ impl Settings<'_> {
 }
 
 impl App {
-    // ---------------------------------------------------------------- ayarlar
-
-    pub(super) fn settings_screen(&mut self, ui: &mut Ui) {
-        column(ui, ("settings", self.phone.visit), SETTINGS_W, |ui, x0, x1, top| {
-            if nav_back(ui, Id::new("settings-back"), x0, top + 28.0, tr("My Music", "Müziğim")) {
-                self.phone.settings.set(false, ui.ctx());
-            }
-            let title = text(ui, pos2(x0, top + 56.0), Align2::LEFT_TOP, tr("Settings", "Ayarlar"), 34.0, Weight::Bold, WHITE, x1 - x0);
-            let ctx = ui.ctx().clone();
-            let mut s = Settings { ui, x0, x1, y: title.bottom() - 6.0 };
-
-            let languages = [
-                Item::check(tr("Windows language", "Bilgisayarın dili"), self.lang_auto),
-                Item::check("Türkçe", !self.lang_auto && self.lang == Lang::Tr),
-                Item::check("English", !self.lang_auto && self.lang == Lang::En),
-            ];
-            if let Some(i) = s.group(tr("Language", "Dil"), &languages) {
-                self.lang_auto = i == 0;
-                self.set_language(match i {
-                    0 => crate::state::system_lang(),
-                    1 => Lang::Tr,
-                    _ => Lang::En,
-                });
-            }
-
-            let library = [
-                Item::action(tr("Upload a song", "Şarkı yükle")),
-                Item::action(tr("Show a folder from this PC", "Bu bilgisayardan klasör göster")),
-                Item::action(tr("Import a playlist (M3U)", "Çalma listesi içe aktar (M3U)")),
-                Item::action(tr("Download songs (Vinyra)", "Şarkı indir (Vinyra)")),
-            ];
-            match s.group(tr("Library", "Kitaplık"), &library) {
-                Some(0) if self.server.connected() => self.open_upload(),
-                Some(0) => self.notify(tr("Sign in to the server first", "Önce sunucuya giriş yap")),
-                Some(1) => self.pick_library_folder(),
-                Some(2) => self.import_m3u(),
-                Some(_) => self.open_vinyra(),
-                None => {}
-            }
-            let folders = self.library.folders.clone();
-            if !folders.is_empty() {
-                let names: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
-                let items: Vec<Item> = names
-                    .iter()
-                    .map(|name| Item { title: name, value: tr("Remove", "Kaldır"), tappable: true, ..Default::default() })
-                    .collect();
-                if let Some(i) = s.group(tr("Folders on this PC", "Bu bilgisayardaki klasörler"), &items) {
-                    self.apply_lib_action(Some(LibAction::RemoveFolder(folders[i].clone())));
-                }
-                s.note(tr(
-                    "Removing a folder only hides it here; the files stay where they are.",
-                    "Klasörü kaldırmak onu yalnızca buradan gizler; dosyalar yerinde kalır.",
-                ));
-            }
-
-            if self.server.connected() {
-                let names = QUALITIES.map(quality_text);
-                let items: Vec<Item> =
-                    names.iter().zip(QUALITIES).map(|(name, q)| Item::check(name, self.server.quality == q)).collect();
-                if let Some(i) = s.group(tr("Download quality", "İndirme kalitesi"), &items) {
-                    self.set_quality(QUALITIES[i]);
-                }
-                s.note(tr(
-                    "For songs that come from the server. Files that are already on this PC always play as they are.",
-                    "Sunucudan gelen şarkılar içindir. Bu bilgisayardaki dosyalar her zaman olduğu gibi çalınır.",
-                ));
-
-                let used = size_text(self.server.cache_bytes);
-                let mut items = vec![Item::info(tr("Space used", "Kullanılan alan"), &used)];
-                if self.server.cache_bytes > 0 {
-                    items.push(Item::action(tr("Remove all downloads", "Bütün indirmeleri kaldır")));
-                }
-                if s.group(tr("Downloads", "İndirmeler"), &items).is_some() {
-                    self.open_sheet(Sheet::Confirm(Confirm::RemoveAllDownloads));
-                }
-            }
-
-            let crossfade = self.crossfade_text();
-            let sleep = self.sleep_text();
-            let devices = self.output_devices();
-            let device = self.output_device.clone().unwrap_or_else(|| tr("Windows default", "Windows varsayılanı").to_string());
-            let cycle = |title, value| Item { title, value, tappable: true, ..Default::default() };
-            let playback = [
-                cycle(tr("Crossfade between songs", "Şarkılar arası geçiş"), &crossfade),
-                Item::check(tr("Even out the volume (ReplayGain)", "Ses düzeyini dengele (ReplayGain)"), self.normalize),
-                cycle(tr("Sleep timer", "Uyku zamanlayıcısı"), &sleep),
-                cycle(tr("Output device", "Çıkış aygıtı"), &device),
-            ];
-            match s.group(tr("Playback", "Çalma"), &playback) {
-                Some(0) => {
-                    let at = crate::app::CROSSFADE_CHOICES.iter().position(|c| *c == self.crossfade_secs).unwrap_or(0);
-                    self.set_crossfade(crate::app::CROSSFADE_CHOICES[(at + 1) % crate::app::CROSSFADE_CHOICES.len()]);
-                }
-                Some(1) => self.set_normalize(!self.normalize),
-                Some(2) => self.cycle_sleep(),
-                Some(_) => {
-                    // Varsayılan → her aygıt → yeniden varsayılan.
-                    let at = self.output_device.as_ref().and_then(|name| devices.iter().position(|d| d == name));
-                    let next = match at {
-                        Some(i) => devices.get(i + 1).cloned(),
-                        None => devices.first().cloned(),
-                    };
-                    self.set_output_device(next);
-                }
-                None => {}
-            }
-            s.note(tr(
-                "Songs always follow each other without a gap. Volume is evened out only for files that carry a ReplayGain tag. ← and → skip 5 seconds.",
-                "Şarkılar her zaman boşluksuz art arda çalar. Ses düzeyi yalnızca ReplayGain etiketi olan dosyalarda dengelenir. ← ve → tuşları 5 saniye sarar.",
-            ));
-
-            let sound = [
-                Item { title: tr("Equalizer", "Ekolayzır"), value: if lock(&self.eq).settings().enabled { tr("On", "Açık") } else { tr("Off", "Kapalı") }, tappable: true, ..Default::default() },
-                Item::check(tr("Find missing covers and lyrics online", "Eksik kapak ve sözleri internetten bul"), self.auto_online),
-                Item::check(tr("Write found info to the file tags", "Bulunan bilgileri dosya etiketlerine yaz"), self.write_tags),
-                Item {
-                    title: tr("Send listens to ListenBrainz", "Dinlediklerimi ListenBrainz'e gönder"),
-                    value: if self.listenbrainz.is_empty() { tr("Off", "Kapalı") } else { tr("On", "Açık") },
-                    tappable: true,
-                    ..Default::default()
-                },
-                Item::check(tr("Capture media keys globally", "Medya tuşlarını genel olarak yakala"), self.global_media_keys),
-                Item::check(tr("Keep playing in the tray when closed", "Kapatılınca bildirim alanında çalmayı sürdür"), self.close_to_tray),
-                Item::action(tr("Mini player (Ctrl+M)", "Mini oynatıcı (Ctrl+M)")),
-            ];
-            match s.group(tr("This PC", "Bu bilgisayar"), &sound) {
-                Some(0) => self.show_eq = !self.show_eq,
-                Some(1) => self.auto_online = !self.auto_online,
-                Some(2) => {
-                    self.write_tags = !self.write_tags;
-                    self.queue_tag_writes();
-                }
-                Some(3) => self.open_sheet(Sheet::Name { purpose: NameFor::Token, text: self.listenbrainz.clone() }),
-                Some(5) => self.set_close_to_tray(!self.close_to_tray),
-                Some(6) => {
-                    self.phone.settings.set(false, &ctx);
-                    self.set_mini(true);
-                }
-                Some(_) => {
-                    self.global_media_keys = !self.global_media_keys;
-                    let enabled = self.global_media_keys;
-                    if let Some(taskbar) = self.taskbar.as_mut() {
-                        taskbar.set_media_keys(enabled);
-                    }
-                }
-                None => {}
-            }
-
-            let looks = ThemeKind::ALL.map(|kind| Item::check(kind.label(), self.theme == kind));
-            if let Some(i) = s.group(tr("Appearance", "Görünüm"), &looks) {
-                self.set_theme(&ctx, ThemeKind::ALL[i]);
-            }
-
-            if let Some(connection) = self.server.connection.clone() {
-                let items = [
-                    Item::info(tr("User", "Kullanıcı"), &connection.user_name),
-                    Item::info(tr("Server", "Sunucu"), &connection.url),
-                    Item::action(tr("Sign Out", "Çıkış Yap")),
-                ];
-                if s.group(tr("Account", "Hesap"), &items).is_some() {
-                    self.phone.settings.set(false, &ctx);
-                    self.sign_out_server();
-                }
-            } else {
-                let items = [Item::action(tr("Sign in to your server", "Sunucuna giriş yap"))];
-                if s.group(tr("Account", "Hesap"), &items).is_some() {
-                    self.phone.settings.set(false, &ctx);
-                    self.phone.local_only = false;
-                }
-            }
-
-            let busy = self.update.checking || self.update.downloading;
-            let newer = self.update.release.as_ref().filter(|r| r.installer.is_some()).map(|r| r.version.to_string());
-            let update = match &newer {
-                Some(version) => trf!("Install version {version}", "{version} sürümünü kur"),
-                None => tr("Check for updates", "Güncellemeleri denetle").to_string(),
-            };
-            let items = [
-                Item::info(tr("Version", "Sürüm"), VERSION),
-                Item::check(tr("Check for updates automatically", "Güncellemeleri otomatik denetle"), self.auto_update_check),
-                Item { value: if busy { "…" } else { "" }, ..Item::action(&update) },
-            ];
-            match s.group(tr("About", "Hakkında"), &items) {
-                Some(1) => self.auto_update_check = !self.auto_update_check,
-                Some(2) if !busy && newer.is_some() => self.install_update(),
-                Some(2) if !busy => self.check_for_updates(true),
-                _ => {}
-            }
-            if !self.update.message.is_empty() {
-                let message = self.update.message.clone();
-                s.note(&message);
-            }
-            s.y + 20.0 + self.bottom_pad()
-        });
-    }
-
-    pub(in crate::app) fn set_theme(&mut self, ctx: &egui::Context, kind: ThemeKind) {
-        self.theme = kind;
-        theme::apply(ctx, kind);
-        install_fonts(ctx, kind);
-        if kind == ThemeKind::Oxitune {
-            self.settings_open = false;
-            self.enter_phone();
-        }
-    }
-
     // ---------------------------------------------------------------- şarkı yükleme
 
     pub(super) fn upload_screen(&mut self, ui: &mut Ui) {
@@ -498,7 +287,7 @@ impl App {
     }
 
     pub(super) fn ui_mini(&mut self, ctx: &egui::Context) {
-        let covered = self.phone.adder.is_open() || self.upload.slide.is_open() || self.vinyra.slide.is_open() || self.phone.now.is_open();
+        let covered = self.phone.adder.is_open() || self.phone.rule_slide.is_open() || self.upload.slide.is_open() || self.vinyra.slide.is_open() || self.phone.now.is_open();
         let here = self.server.connected() || self.phone.local_only;
         self.phone.mini.set(self.has_track() && here && !covered, ctx);
         let t = self.phone.mini.progress(ctx);
@@ -593,7 +382,7 @@ impl App {
 
             let space = Rect::from_min_max(pos2(x0, rect.top() + 46.0), pos2(x1, title - 46.0));
             if self.phone.lyrics {
-                self.now_lyrics(ui, space);
+                self.now_lyrics(ui, space, &track);
             } else {
                 let playing = self.state == PlayState::Playing;
                 let scale = ctx.animate_value_with_time(Id::new("now-art"), if playing { 1.0 } else { 0.82 }, 0.35);
@@ -603,8 +392,30 @@ impl App {
                 big_artwork(ui, &mut self.covers, self.cover.as_ref(), Some(&track.path), &track.album, cover, 14.0);
             }
 
-            text(ui, pos2(x0, title), Align2::LEFT_CENTER, &track.title, 22.0, Weight::Bold, WHITE, width);
-            text(ui, pos2(x0, artist), Align2::LEFT_CENTER, &track.artist, 19.0, Weight::Regular, secondary(), width);
+            // Adın sağında kalp ve seçenekler durur.
+            let names = (title + artist) / 2.0;
+            let loved = self.stats.is_favorite(&track);
+            let (heart, hint) = if loved {
+                (Icon::Heart, tr("Remove from Favorites", "Favorilerden çıkar"))
+            } else {
+                (Icon::HeartOutline, tr("Add to Favorites", "Favorilere ekle"))
+            };
+            let round = |x: f32| ui.painter().circle_filled(pos2(x, names), 16.0, alpha(WHITE, 26));
+            round(x1 - 16.0);
+            if icon_button(ui, Id::new("now-more"), pos2(x1 - 16.0, names), 38.0, Icon::More, 22.0, WHITE, tr("Options", "Seçenekler")) {
+                self.open_sheet(Sheet::Track { track: Box::new(track.clone()), from: None });
+            }
+            round(x1 - 60.0);
+            let color = if loved { ACCENT } else { WHITE };
+            if icon_button(ui, Id::new("now-heart"), pos2(x1 - 60.0, names), 38.0, heart, 20.0, color, hint) {
+                self.toggle_favorite(&track);
+            }
+            let room = width - 90.0;
+            text(ui, pos2(x0, title), Align2::LEFT_CENTER, &track.title, 22.0, Weight::Bold, WHITE, room);
+            let shown = text(ui, pos2(x0, artist), Align2::LEFT_CENTER, &track.artist, 19.0, Weight::Regular, secondary(), room);
+            if !track.artist.is_empty() && tap(ui, Id::new("now-artist"), shown.expand(4.0)).on_hover_text(tr("Go to artist", "Sanatçıya git")).clicked() {
+                self.go_to(View::Artist(track.album_artist_or_artist().to_string()));
+            }
 
             let duration = self.duration().max(0.001);
             let position = self.seek_preview.unwrap_or_else(|| self.position()).clamp(0.0, duration);
@@ -633,35 +444,33 @@ impl App {
             let slot = Rect::from_center_size(pos2(cx, volume), vec2(width.min(300.0), 28.0));
             self.volume_slider(ui, Id::new("now-volume"), slot);
 
-            let shuffle = tr("Shuffle", "Karıştır");
-            if mode_button(ui, Id::new("now-shuffle"), pos2(x0 + 22.0, modes), Icon::Shuffle, shuffle, self.queue.shuffle()) {
-                self.toggle_shuffle();
-            }
-            let quarter = (width / 2.0 - 22.0) / 2.0;
-            let loved = self.stats.is_favorite(&track);
-            let (heart, hint) = if loved {
-                (Icon::Heart, tr("Remove from Favorites", "Favorilerden çıkar"))
-            } else {
-                (Icon::HeartOutline, tr("Add to Favorites", "Favorilere ekle"))
-            };
-            if mode_button(ui, Id::new("now-heart"), pos2(cx - quarter, modes), heart, hint, loved) {
-                self.toggle_favorite(&track);
-            }
-            if mode_button(ui, Id::new("now-queue"), pos2(cx + quarter, modes), Icon::Queue, tr("Up next", "Sıradakiler"), false) {
-                self.open_sheet(Sheet::Queue);
-            }
-            if mode_button(ui, Id::new("now-lyrics"), pos2(cx, modes), Icon::Lyrics, tr("Lyrics", "Sözler"), self.phone.lyrics) {
-                self.phone.lyrics = !self.phone.lyrics;
-            }
             let repeat = self.queue.repeat;
-            let which = if repeat == Repeat::One { Icon::RepeatOne } else { Icon::Repeat };
-            if mode_button(ui, Id::new("now-repeat"), pos2(x1 - 22.0, modes), which, tr("Repeat", "Tekrarla"), repeat != Repeat::Off) {
-                self.cycle_repeat();
+            let modes_row = [
+                (Icon::Shuffle, tr("Shuffle", "Karıştır"), self.queue.shuffle()),
+                (Icon::Lyrics, tr("Lyrics", "Sözler"), self.phone.lyrics),
+                (Icon::Queue, tr("Up next", "Sıradakiler"), false),
+                (Icon::Moon, tr("Sleep timer", "Uyku zamanlayıcısı"), self.sleep.is_some()),
+                (Icon::Speaker, tr("Output device", "Çıkış aygıtı"), self.output_device.is_some()),
+                (if repeat == Repeat::One { Icon::RepeatOne } else { Icon::Repeat }, tr("Repeat", "Tekrarla"), repeat != Repeat::Off),
+            ];
+            let step = (width - 44.0) / (modes_row.len() - 1) as f32;
+            for (i, (which, hint, active)) in modes_row.into_iter().enumerate() {
+                if !mode_button(ui, Id::new(("now-mode", i)), pos2(x0 + 22.0 + step * i as f32, modes), which, hint, active) {
+                    continue;
+                }
+                match i {
+                    0 => self.toggle_shuffle(),
+                    1 => self.phone.lyrics = !self.phone.lyrics,
+                    2 => self.open_sheet(Sheet::Queue),
+                    3 => self.open_sheet(Sheet::Pick(Pick::Sleep)),
+                    4 => self.open_sheet(Sheet::Pick(Pick::Output)),
+                    _ => self.cycle_repeat(),
+                }
             }
         });
     }
 
-    fn now_lyrics(&mut self, ui: &mut Ui, rect: Rect) {
+    fn now_lyrics(&mut self, ui: &mut Ui, rect: Rect, track: &Track) {
         let Some(lyrics) = &self.lyrics else {
             let searching = self.enricher.pending() > 0 || self.lyrics_loading;
             let message = if searching {
@@ -683,6 +492,7 @@ impl App {
         let (lines, synced) = (&lyrics.lines, lyrics.synced);
         let mut child = ui.new_child(egui::UiBuilder::new().id_salt("now-lyrics").max_rect(rect));
         child.set_clip_rect(rect);
+        let mut jump = None;
         ScrollArea::vertical().id_salt("now-lyrics").auto_shrink([false, false]).show(&mut child, |ui| {
             ui.spacing_mut().item_spacing.y = 14.0;
             ui.add_space(rect.height() * 0.35);
@@ -690,14 +500,33 @@ impl App {
                 let text = if line.text.is_empty() { "♪" } else { line.text.as_str() };
                 let here = current == Some(i);
                 let color = if here || !synced { WHITE } else { alpha(WHITE, 100) };
-                let label = egui::Label::new(egui::RichText::new(text).font(font(22.0, Weight::Bold)).color(color)).wrap();
-                let response = ui.add(label);
+                let label = egui::Label::new(egui::RichText::new(text).font(font(22.0, Weight::Bold)).color(color)).wrap().selectable(false);
+                let response = if let Some(time) = line.time.filter(|_| synced) {
+                    // Satıra tıklamak şarkıyı o ana sarar.
+                    let response = ui.add(label.sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if response.clicked() {
+                        jump = Some(time);
+                    }
+                    response
+                } else {
+                    ui.add(label)
+                };
                 if here && changed {
                     response.scroll_to_me(Some(egui::Align::Center));
                 }
             }
             ui.add_space(rect.height() * 0.45);
         });
+        let texts = || lines.iter().map(|l| l.text.clone()).collect();
+        let at = rect.right_top() + vec2(-18.0, 18.0);
+        ui.painter().circle_filled(at, 17.0, alpha(ELEVATED2, 0xE0));
+        if icon_button(ui, Id::new("now-share"), at, 40.0, Icon::Share, 20.0, WHITE, tr("Share lyrics", "Sözleri paylaş")) {
+            let card = Box::new(ShareCard { track: track.clone(), lines: texts() });
+            self.open_sheet(Sheet::ShareLines { card, chosen: Vec::new() });
+        }
+        if let Some(time) = jump {
+            self.seek_to(time);
+        }
     }
 
     // ---------------------------------------------------------------- pencereler
@@ -710,6 +539,8 @@ impl App {
             ctx.request_repaint();
         }
         let screen = ctx.screen_rect();
+        // Tıklanan katman öne geçer; pencere çalan ekranının arkasında kalmasın.
+        ctx.move_to_top(egui::LayerId::new(Order::Foreground, Id::new("phone-sheet")));
         Area::new(Id::new("phone-sheet")).order(Order::Foreground).fixed_pos(pos2(0.0, 0.0)).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(screen);
             let backdrop = ui.allocate_rect(screen, Sense::click_and_drag());
@@ -721,6 +552,8 @@ impl App {
                 Sheet::Name { purpose, text } => self.name_dialog(ui, screen, t, purpose, text),
                 Sheet::Confirm(what) => self.confirm_dialog(ui, screen, t, what),
                 Sheet::Queue => self.queue_sheet(ui, screen, t),
+                Sheet::Share(card) => self.share_sheet(ui, screen, t, &card),
+                Sheet::ShareLines { card, chosen } => self.lines_sheet(ui, screen, t, &card, chosen),
                 _ => self.bottom_sheet(ui, screen, t, sheet),
             }
         });
@@ -751,7 +584,27 @@ impl App {
             Edit,
             NewList,
             AddTo(ListId),
+            Share,
         }
+        /// Liste, klasör ya da albüm penceresindeki satırın yaptığı iş.
+        #[derive(Clone, Copy)]
+        enum CardAct {
+            Play(bool),
+            Love,
+            Rename,
+            Arrange,
+            Rules,
+            Cover,
+            NoCover,
+            Move,
+            Take,
+            Export,
+            Delete,
+        }
+        let mut card_acts: Vec<CardAct> = Vec::new();
+        let folders: Vec<(String, String)> = self.phone.kept.collections.folders.iter().map(|f| (f.id.clone(), f.name.clone())).collect();
+        let devices = if let Sheet::Pick(Pick::Output) = &sheet { self.output_devices() } else { Vec::new() };
+        let genres: Vec<String> = self.phone.genres.iter().map(|c| c.title.clone()).filter(|g| g != OTHER).collect();
         let mut acts: Vec<TrackAct> = Vec::new();
         let lists: Vec<(ListId, String)> = self
             .cards(Tab::Playlists)
@@ -782,6 +635,7 @@ impl App {
                 if album_key(track).is_some() {
                     add(line(tr("Go to album", "Albüme git"), false), TrackAct::Album);
                 }
+                add(line(tr("Share song", "Şarkıyı paylaş"), false), TrackAct::Share);
                 if track.remote.is_none() {
                     add(line(tr("Edit tags…", "Etiketleri düzenle…"), false), TrackAct::Edit);
                 }
@@ -816,6 +670,124 @@ impl App {
                 });
                 let hint = tr("Lower quality takes less space on this PC.", "Düşük kalite bilgisayarda daha az yer kaplar.");
                 (tr("Download quality", "İndirme kalitesi").into(), hint.into(), lines.collect())
+            }
+            Sheet::Card(view) => {
+                let mut lines = Vec::new();
+                let mut add = |label: &str, accent: bool, act: CardAct| {
+                    lines.push(line(label, accent));
+                    card_acts.push(act);
+                };
+                let Some(card) = self.card(view) else {
+                    self.phone.sheet = None;
+                    return;
+                };
+                if card.count > 0 && !matches!(view, View::Folder(_)) {
+                    add(tr("Play", "Çal"), false, CardAct::Play(false));
+                    add(tr("Shuffle", "Karıştır"), false, CardAct::Play(true));
+                }
+                if Self::can_love(view) {
+                    let loved = self.is_loved(view);
+                    let label = if loved { tr("Remove from Favorites", "Favorilerden çıkar") } else { tr("Add to Favorites", "Favorilere ekle") };
+                    add(label, true, CardAct::Love);
+                }
+                if let View::Rule(_) = view {
+                    add(tr("Edit rules", "Kuralları düzenle"), false, CardAct::Rules);
+                }
+                if matches!(view, View::List(_) | View::Folder(_)) {
+                    add(tr("Rename", "Adını değiştir"), false, CardAct::Rename);
+                }
+                if let View::List(id) = view {
+                    if card.count > 1 {
+                        add(tr("Edit order", "Sırayı düzenle"), false, CardAct::Arrange);
+                    }
+                    if let ListId::Server(_) = id {
+                        add(tr("Change cover…", "Kapağı değiştir…"), false, CardAct::Cover);
+                        if self.list_index(id).is_some_and(|i| self.playlists[i].image_tag.is_some()) {
+                            add(tr("Remove cover", "Kapağı kaldır"), false, CardAct::NoCover);
+                        }
+                    }
+                }
+                if matches!(view, View::List(_) | View::Rule(_)) {
+                    add(tr("Move to folder", "Klasöre taşı"), false, CardAct::Move);
+                    if self.phone.kept.collections.folder_of(&view.key()).is_some() {
+                        add(tr("Remove from folder", "Klasörden çıkar"), false, CardAct::Take);
+                    }
+                }
+                match view {
+                    View::List(_) => {
+                        add(tr("Export as M3U", "M3U olarak dışa aktar"), false, CardAct::Export);
+                        add(tr("Delete Playlist", "Çalma Listesini Sil"), true, CardAct::Delete);
+                    }
+                    View::Rule(_) => add(tr("Delete smart playlist", "Akıllı listeyi sil"), true, CardAct::Delete),
+                    View::Folder(_) => add(tr("Delete folder", "Klasörü sil"), true, CardAct::Delete),
+                    _ => {}
+                }
+                let hint = match view {
+                    View::Folder(_) => super::collections::lists_text(card.count),
+                    _ => card.subtitle(),
+                };
+                (card.shown_title().to_string(), hint, lines)
+            }
+            Sheet::Create => {
+                let lines = [tr("New Playlist", "Yeni Liste"), tr("New smart playlist", "Yeni akıllı liste"), tr("New folder", "Yeni klasör")];
+                let hint = tr("A smart playlist fills itself from rules you choose.", "Akıllı liste, seçtiğin kurallara göre kendiliğinden dolar.");
+                (tr("Create", "Oluştur").into(), hint.into(), lines.iter().map(|l| line(l, false)).collect())
+            }
+            Sheet::MoveTo(view) => {
+                let current = self.phone.kept.collections.folder_of(&view.key()).map(|f| f.id.clone());
+                let mut lines = vec![line(tr("New folder", "Yeni klasör"), true)];
+                lines.extend(folders.iter().map(|(id, name)| Line { checked: current.as_ref() == Some(id), ..line(name, false) }));
+                (tr("Move to folder", "Klasöre taşı").into(), String::new(), lines)
+            }
+            Sheet::Pick(pick) => {
+                let choice = |text: &str, on: bool| Line { checked: on, ..line(text, on) };
+                let rule = |i: usize| self.phone.draft.rules.get(i);
+                let (title, lines): (&str, Vec<Line>) = match *pick {
+                    Pick::Theme => (tr("Theme", "Tema"), ThemeKind::ALL.iter().map(|k| choice(k.label(), *k == self.theme)).collect()),
+                    Pick::Language => {
+                        let on = |lang: Lang| !self.lang_auto && self.lang == lang;
+                        let system = choice(tr("Windows language", "Bilgisayarın dili"), self.lang_auto);
+                        (tr("Language", "Dil"), vec![system, choice("Türkçe", on(Lang::Tr)), choice("English", on(Lang::En))])
+                    }
+                    Pick::Crossfade => {
+                        let label = |s: f32| if s <= 0.0 { tr("Off (gapless)", "Kapalı (boşluksuz)").to_string() } else { trf!("{s} seconds", "{s} saniye") };
+                        let lines = CROSSFADE_CHOICES.iter().map(|s| choice(&label(*s), *s == self.crossfade_secs)).collect();
+                        (tr("Crossfade between songs", "Şarkılar arası geçiş"), lines)
+                    }
+                    Pick::Sleep => {
+                        let mut lines = vec![choice(tr("Off", "Kapalı"), self.sleep.is_none())];
+                        lines.extend(SLEEP_CHOICES_MIN.iter().map(|m| line(&trf!("{m} minutes", "{m} dakika"), false)));
+                        lines.push(choice(tr("End of this song", "Bu şarkının sonunda"), self.sleep == Some(Sleep::EndOfTrack)));
+                        (tr("Sleep timer", "Uyku zamanlayıcısı"), lines)
+                    }
+                    Pick::Output => {
+                        let mut lines = vec![choice(tr("Windows default", "Windows varsayılanı"), self.output_device.is_none())];
+                        lines.extend(devices.iter().map(|d| choice(d, self.output_device.as_ref() == Some(d))));
+                        (tr("Output device", "Çıkış aygıtı"), lines)
+                    }
+                    Pick::Quality => {
+                        let lines = QUALITIES.iter().map(|q| choice(&quality_text(*q), *q == self.server.quality)).collect();
+                        (tr("Download quality", "İndirme kalitesi"), lines)
+                    }
+                    Pick::Field(i) => {
+                        let now = rule(i).map(|r| r.field);
+                        (tr("Rules", "Kurallar"), RuleField::ALL.iter().map(|f| choice(f.label(), Some(*f) == now)).collect())
+                    }
+                    Pick::Genre(i) => {
+                        let now = rule(i).map(|r| r.text.as_str());
+                        (tr("Choose genre", "Tür seç"), genres.iter().map(|g| choice(g, Some(g.as_str()) == now)).collect())
+                    }
+                    Pick::Order => {
+                        (tr("Order", "Sıralama"), RuleOrder::ALL.iter().map(|o| choice(o.label(), *o == self.phone.draft.order)).collect())
+                    }
+                    Pick::Limit => (tr("Limit", "En fazla"), LIMITS.iter().map(|l| choice(&limit_text(*l), *l == self.phone.draft.limit)).collect()),
+                };
+                let hint = match pick {
+                    Pick::Sleep if matches!(self.sleep, Some(Sleep::At(_))) => self.sleep_text(),
+                    Pick::Genre(_) if genres.is_empty() => tr("Your songs have no genre yet.", "Şarkılarında henüz tür bilgisi yok.").into(),
+                    _ => String::new(),
+                };
+                (title.to_string(), hint, lines)
             }
             Sheet::UploadList => {
                 let mut lines = vec![
@@ -908,12 +880,83 @@ impl App {
                     }
                 }
                 TrackAct::Edit => self.open_tag_editor(&track),
+                TrackAct::Share => self.share_song(&track),
                 TrackAct::NewList => {
                     self.open_sheet(Sheet::Name { purpose: NameFor::NewList { with: Some(track) }, text: String::new() })
                 }
                 TrackAct::AddTo(id) => self.add_to_list(&id, &track),
             },
             Sheet::Sort => self.phone.sort = Sort::ALL[i],
+            Sheet::Card(view) => {
+                let title = self.card(&view).map(|c| c.title).unwrap_or_default();
+                match (card_acts[i], &view) {
+                    (CardAct::Play(shuffle), _) => {
+                        let rows = std::rc::Rc::new(self.view_tracks(&view));
+                        self.play_all(&rows, shuffle);
+                    }
+                    (CardAct::Love, _) => self.toggle_loved(&view),
+                    (CardAct::Rules, View::Rule(id)) => self.open_rule_editor(Some(id)),
+                    (CardAct::Rename, View::List(id)) => self.open_sheet(Sheet::Name { purpose: NameFor::Rename(id.clone()), text: title }),
+                    (CardAct::Rename, View::Folder(id)) => {
+                        self.open_sheet(Sheet::Name { purpose: NameFor::RenameFolder(id.clone()), text: title })
+                    }
+                    (CardAct::Arrange, _) => {
+                        if self.phone.detail.as_ref() != Some(&view) || !self.phone.detail_slide.is_open() {
+                            self.open_view(view);
+                        }
+                        self.settle_detail();
+                        self.phone.sort = Sort::ListOrder;
+                        self.phone.arranging = true;
+                    }
+                    (CardAct::Cover, View::List(ListId::Server(id))) => self.pick_list_cover(id),
+                    (CardAct::NoCover, View::List(ListId::Server(id))) => self.server_op(ListOp::RemoveCover { id: id.clone() }),
+                    (CardAct::Move, _) if folders.is_empty() => self.ask_folder_name(Some(view)),
+                    (CardAct::Move, _) => self.open_sheet(Sheet::MoveTo(view)),
+                    (CardAct::Take, _) => self.move_to_folder(&view, None),
+                    (CardAct::Export, View::List(id)) => {
+                        if let Some(index) = self.list_index(id) {
+                            self.export_m3u(index);
+                        }
+                    }
+                    (CardAct::Delete, View::List(id)) => self.open_sheet(Sheet::Confirm(Confirm::DeleteList(id.clone(), title))),
+                    (CardAct::Delete, View::Rule(id)) => self.open_sheet(Sheet::Confirm(Confirm::DeleteRule(id.clone(), title))),
+                    (CardAct::Delete, View::Folder(id)) => self.open_sheet(Sheet::Confirm(Confirm::DeleteFolder(id.clone(), title))),
+                    _ => {}
+                }
+            }
+            Sheet::Create => match i {
+                0 => self.open_sheet(Sheet::Name { purpose: NameFor::NewList { with: None }, text: String::new() }),
+                1 => self.open_rule_editor(None),
+                _ => self.ask_folder_name(None),
+            },
+            Sheet::MoveTo(view) => match i.checked_sub(1).and_then(|i| folders.get(i)) {
+                Some((id, _)) => self.move_to_folder(&view, Some(id)),
+                None => self.ask_folder_name(Some(view)),
+            },
+            Sheet::Pick(pick) => match pick {
+                Pick::Theme => {
+                    let ctx = self.ctx.clone();
+                    self.set_theme(&ctx, ThemeKind::ALL[i]);
+                }
+                Pick::Language => self.choose_language([None, Some(Lang::Tr), Some(Lang::En)][i]),
+                Pick::Crossfade => self.set_crossfade(CROSSFADE_CHOICES[i]),
+                Pick::Sleep => self.set_sleep(match i {
+                    0 => None,
+                    i => Some(SLEEP_CHOICES_MIN.get(i - 1).map_or(Sleep::EndOfTrack, |m| {
+                        Sleep::At(std::time::Instant::now() + std::time::Duration::from_secs(m * 60))
+                    })),
+                }),
+                Pick::Output => self.set_output_device(i.checked_sub(1).and_then(|i| devices.get(i).cloned())),
+                Pick::Quality => self.set_quality(QUALITIES[i]),
+                Pick::Field(rule) => self.set_rule_field(rule, RuleField::ALL[i]),
+                Pick::Genre(rule) => {
+                    if let Some(rule) = self.phone.draft.rules.get_mut(rule) {
+                        rule.text = genres[i].clone();
+                    }
+                }
+                Pick::Order => self.phone.draft.order = RuleOrder::ALL[i],
+                Pick::Limit => self.phone.draft.limit = LIMITS[i],
+            },
             Sheet::Quality(view) => {
                 self.set_quality(QUALITIES[i]);
                 self.pin_download(&view);
@@ -1021,7 +1064,8 @@ impl App {
 
     fn name_dialog(&mut self, ui: &mut Ui, screen: Rect, t: f32, purpose: NameFor, mut value: String) {
         let (title, confirm) = match &purpose {
-            NameFor::Rename(_) => (tr("Rename", "Adını değiştir"), tr("Save", "Kaydet")),
+            NameFor::Rename(_) | NameFor::RenameFolder(_) => (tr("Rename", "Adını değiştir"), tr("Save", "Kaydet")),
+            NameFor::NewFolder { .. } => (tr("New folder", "Yeni klasör"), tr("Create", "Oluştur")),
             NameFor::Token => (tr("ListenBrainz token", "ListenBrainz belirteci"), tr("Save", "Kaydet")),
             _ => (tr("New Playlist", "Yeni Çalma Listesi"), tr("Create", "Oluştur")),
         };
@@ -1031,7 +1075,11 @@ impl App {
         ui.painter().rect_filled(cell, 10.0, ELEVATED2);
         let id = Id::new("phone-name");
         let token = matches!(purpose, NameFor::Token);
-        let hint = if token { tr("Leave empty to turn off", "Kapatmak için boş bırak") } else { tr("Playlist name", "Liste adı") };
+        let hint = match purpose {
+            NameFor::Token => tr("Leave empty to turn off", "Kapatmak için boş bırak"),
+            NameFor::NewFolder { .. } | NameFor::RenameFolder(_) => tr("Folder name", "Klasör adı"),
+            _ => tr("Playlist name", "Liste adı"),
+        };
         let response = field(ui, id, cell.shrink2(vec2(16.0, 0.0)), &mut value, hint, tertiary(), token);
         if t < 1.0 && !response.has_focus() {
             response.request_focus();
@@ -1043,6 +1091,8 @@ impl App {
             match purpose {
                 NameFor::NewList { with } => self.create_list(&value, with.map(|t| *t)),
                 NameFor::Rename(id) => self.rename_list(&id, &value),
+                NameFor::NewFolder { with } => self.create_folder(&value, with.as_ref()),
+                NameFor::RenameFolder(id) => self.rename_folder(&id, &value),
                 NameFor::Upload => self.save_upload(Target::NewList(value.trim().to_string())),
                 NameFor::Token => self.listenbrainz = value.trim().to_string(),
             }
@@ -1065,6 +1115,21 @@ impl App {
             Confirm::RemoveAllDownloads => {
                 (tr("Remove all downloads", "Bütün indirmeleri kaldır").to_string(), keep, tr("Remove", "Kaldır"))
             }
+            Confirm::DeleteRule(_, name) => (
+                trf!("Delete “{name}”?", "“{name}” silinsin mi?"),
+                tr("Only the rules are deleted; your songs stay in the library.", "Yalnızca kural silinir; şarkılar kitaplıkta kalır."),
+                tr("Delete", "Sil"),
+            ),
+            Confirm::DeleteFolder(_, name) => (
+                trf!("Delete “{name}”?", "“{name}” silinsin mi?"),
+                tr("The playlists inside aren't deleted; they move out of the folder.", "İçindeki listeler silinmez, klasörün dışına çıkar."),
+                tr("Delete", "Sil"),
+            ),
+            Confirm::SignOut => (
+                tr("Sign out?", "Çıkış yapılsın mı?").into(),
+                tr("Your playlists stay on the server. You need your password to sign in again.", "Listelerin sunucuda kalır. Yeniden girmek için parolan gerekir."),
+                tr("Sign Out", "Çıkış Yap"),
+            ),
         };
         let rect = dialog(ui, screen, t, 178.0);
         let room = rect.width() - 48.0;
@@ -1080,6 +1145,12 @@ impl App {
                 Confirm::DeleteList(id, name) => self.delete_list(&id, &name),
                 Confirm::RemoveDownload(view) => self.unpin_download(&view),
                 Confirm::RemoveAllDownloads => self.remove_all_downloads(),
+                Confirm::DeleteRule(id, _) => self.delete_rule(&id),
+                Confirm::DeleteFolder(id, _) => self.delete_folder(&id),
+                Confirm::SignOut => {
+                    self.phone.settings.set(false, ui.ctx());
+                    self.sign_out_server();
+                }
             }
         }
     }

@@ -11,6 +11,7 @@ use oxitune_core::{Lang, Library, PlaybackOrder, Playlist, PlaylistKind, Queue, 
 use oxitune_plugins::jellyfin::Connection;
 use oxitune_plugins::EqSettings;
 
+use crate::app::{Kept, Outbox};
 use crate::theme::ThemeKind;
 use serde::{Deserialize, Serialize};
 
@@ -108,6 +109,10 @@ pub struct SavedState {
     pub close_to_tray: bool,
     /// Şarkı indirme (Vinyra) ayarları.
     pub vinyra: VinyraSettings,
+    /// Akıllı listeler, klasörler, son aramalar, favori albüm ve sanatçılar.
+    pub kept: Kept,
+    /// Sunucuya ulaşılınca gönderilecek dinlemeler ve favoriler.
+    pub outbox: Outbox,
 }
 
 impl Default for SavedState {
@@ -146,6 +151,8 @@ impl Default for SavedState {
             listenbrainz: String::new(),
             close_to_tray: false,
             vinyra: VinyraSettings::default(),
+            kept: Kept::default(),
+            outbox: Outbox::default(),
         }
     }
 }
@@ -209,8 +216,8 @@ fn resolve_data_dir(base: &std::path::Path) -> PathBuf {
     current
 }
 
-/// Kurulum için rastgele kimlik (32 onaltılık basamak).
-fn random_id() -> String {
+/// Rastgele kimlik (32 onaltılık basamak).
+pub fn random_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let part = || std::collections::hash_map::RandomState::new().build_hasher().finish();
     format!("{:016x}{:016x}", part(), part())

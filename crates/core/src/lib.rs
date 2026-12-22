@@ -9,6 +9,7 @@ mod mp4;
 pub mod playlist;
 pub mod plugin;
 pub mod queue;
+pub mod rules;
 pub mod stats;
 pub mod track;
 
@@ -18,6 +19,7 @@ pub use i18n::{lang, set_lang, tr, Lang};
 pub use library::{folder_changes, is_supported, list_files, scan_paths, Library, SUPPORTED_EXTENSIONS};
 pub use playlist::{PlaybackOrder, Playlist, PlaylistKind};
 pub use queue::{Queue, Repeat};
+pub use rules::{Collections, Folder, Rule, RuleField, RuleInput, RuleList, RuleOrder};
 pub use stats::{SmartKind, Stat, Stats};
 pub use plugin::{AudioProcessor, PluginInfo, ProcessorChain, SharedProcessor};
 pub use track::{

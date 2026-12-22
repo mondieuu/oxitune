@@ -7,17 +7,14 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Key, Rect, ScrollArea,
 use oxitune_core::{fmt_time, tr, Track};
 
 use super::draw::{self, *};
-use super::{length_text, matches, same_song, songs_text, Card, Confirm, ListId, NameFor, Sheet, Sort, Tab, View};
+use super::home::section_title;
+use super::{collections, length_text, matches, same_song, songs_text, Card, Confirm, ListId, NameFor, Sheet, Sort, Tab, View};
 use crate::app::{App, PlayState};
 
 /// Geniş pencerede içerik bu genişlikleri aşmaz ve ortada durur.
-const HOME_W: f32 = 1060.0;
+pub(super) const HOME_W: f32 = 1060.0;
 const DETAIL_W: f32 = 760.0;
 pub(super) const SIDE: f32 = 20.0;
-
-const CARD_MIN: f32 = 148.0;
-const CARD_GAP: f32 = 16.0;
-const CARD_CAPTION: f32 = 8.0 + 20.0 + 18.0 + 22.0;
 
 /// Satırın en sağında ne durduğu.
 #[derive(Clone, Copy, PartialEq)]
@@ -107,6 +104,7 @@ impl App {
         let adder = self.phone.adder.progress(&ctx);
         let upload = self.upload.slide.progress(&ctx);
         let vinyra = self.vinyra.slide.progress(&ctx);
+        let rule = self.phone.rule_slide.progress(&ctx);
         let w = full.width();
         let under = |ui: &Ui, rect: Rect, t: f32| {
             if t > 0.0 {
@@ -114,7 +112,7 @@ impl App {
             }
         };
 
-        if adder < 1.0 && upload < 1.0 && vinyra < 1.0 {
+        if adder < 1.0 && upload < 1.0 && vinyra < 1.0 && rule < 1.0 {
             if detail < 1.0 && settings < 1.0 {
                 let shift = detail.max(settings) * w / 4.0;
                 let mut home = page(ui, "home", full.translate(vec2(-shift.round(), 0.0)));
@@ -123,7 +121,10 @@ impl App {
             }
             if detail > 0.0 && settings < 1.0 {
                 let mut page = page(ui, "detail", full.translate(vec2(((1.0 - detail) * w).round(), 0.0)));
-                self.detail_screen(&mut page);
+                match self.phone.detail.clone() {
+                    Some(View::Folder(id)) => self.folder_screen(&mut page, &id),
+                    _ => self.detail_screen(&mut page),
+                }
             }
             if settings > 0.0 {
                 let mut page = page(ui, "settings", full.translate(vec2(((1.0 - settings) * w).round(), 0.0)));
@@ -133,6 +134,10 @@ impl App {
         if adder > 0.0 {
             let mut page = page(ui, "adder", full.translate(vec2(0.0, ((1.0 - adder) * full.height()).round())));
             self.adder_screen(&mut page);
+        }
+        if rule > 0.0 {
+            let mut page = page(ui, "rule", full.translate(vec2(0.0, ((1.0 - rule) * full.height()).round())));
+            self.rule_screen(&mut page);
         }
         if upload > 0.0 {
             let mut page = page(ui, "upload", full.translate(vec2(0.0, ((1.0 - upload) * full.height()).round())));
@@ -277,33 +282,76 @@ impl App {
             }
             y = title.bottom() + 10.0;
 
-            let rect = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 40.0));
-            let hint = tr("Search songs or artists", "Parça veya sanatçı ara");
-            search_field(ui, Id::new("phone-home-search"), rect, &mut self.phone.query, hint, tr("Clear", "Temizle"));
+            // İçerik önce çizilir; arama alanı kaydırılınca üstte sabit kalır.
+            let search = y;
             y += 54.0;
-
-            if searching {
-                let query = self.phone.query.clone();
-                let rows = self.rows("search", None, &query, Sort::Title);
-                if rows.is_empty() {
-                    return y + self.empty(ui, x0, x1, y, tr("No results.", "Sonuç bulunamadı."));
-                }
-                return self.song_rows(ui, "search", x0, x1, y, &rows) + self.bottom_pad();
-            }
-
-            y = self.tab_bar(ui, x0, x1, y, &Tab::ALL, self.phone.tab, |app, tab| app.phone.tab = tab) + 18.0;
-            let bottom = match tab {
-                Tab::Songs => {
-                    let rows = self.rows("songs", None, "", Sort::Title);
-                    y = self.play_buttons(ui, "songs", x0, x1, y, &rows) + 12.0;
-                    let count = songs_text(rows.len());
-                    y = text(ui, pos2(x0, y), Align2::LEFT_TOP, &count, 13.0, Weight::Regular, secondary(), 300.0).bottom() + 10.0;
-                    self.song_rows(ui, "songs", x0, x1, y, &rows)
-                }
-                _ => self.card_grid(ui, tab, x0, x1, y),
+            let bottom = if searching {
+                self.search_results(ui, x0, x1, y)
+            } else if self.search_is_active(ui) && !self.phone.kept.searches.is_empty() {
+                self.recent_searches(ui, x0, x1, y + 4.0)
+            } else {
+                y = self.chip_bar(ui, x0, x1, y) + 18.0;
+                self.tab_page(ui, tab, x0, x1, y)
             };
+            self.pinned_search(ui, x0, x1, search);
             bottom + self.bottom_pad()
         });
+    }
+
+    fn tab_page(&mut self, ui: &mut Ui, tab: Tab, x0: f32, x1: f32, mut y: f32) -> f32 {
+        match tab {
+            Tab::Home => self.home_page(ui, x0, x1, y),
+            Tab::Playlists => self.playlists_page(ui, x0, x1, y),
+            Tab::Songs => {
+                let rows = self.rows("songs", None, "", Sort::Title);
+                y = self.play_buttons(ui, "songs", x0, x1, y, &rows) + 12.0;
+                let count = songs_text(rows.len());
+                y = text(ui, pos2(x0, y), Align2::LEFT_TOP, &count, 13.0, Weight::Regular, secondary(), 300.0).bottom() + 10.0;
+                self.song_rows(ui, "songs", x0, x1, y, &rows)
+            }
+            Tab::Albums | Tab::Artists | Tab::Genres => {
+                let cards = self.cards(tab).to_vec();
+                if cards.is_empty() {
+                    let message = self.empty_message();
+                    return y + self.empty(ui, x0, x1, y, &message);
+                }
+                self.card_grid(ui, tab.label(), &cards, x0, x1, y)
+            }
+        }
+    }
+
+    /// Arama alanında mı? Son aramalara tıklarken odak kaybolsa da liste
+    /// tıklama bitene kadar durur.
+    fn search_is_active(&mut self, ui: &Ui) -> bool {
+        let now = ui.input(|i| i.time);
+        let last = self.phone.search_at;
+        let recent = last.is_some_and(|at| now - at < 0.25);
+        if ui.memory(|m| m.has_focus(Id::new("phone-home-search"))) || (last.is_some() && ui.input(|i| i.pointer.any_down())) {
+            self.phone.search_at = Some(now);
+            return true;
+        }
+        if recent {
+            ui.ctx().request_repaint();
+        } else {
+            self.phone.search_at = None;
+        }
+        recent
+    }
+
+    fn pinned_search(&mut self, ui: &mut Ui, x0: f32, x1: f32, natural: f32) {
+        let y = natural.max(ui.clip_rect().top() + 4.0);
+        let rect = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 40.0));
+        if y > natural {
+            // Alttan geçen satırlar görünmesin, tıklanmasın.
+            let back = Rect::from_min_max(pos2(x0 - SIDE, y - 4.0), pos2(x1 + SIDE, y + 54.0));
+            ui.interact(back, Id::new("phone-search-back"), Sense::click());
+            ui.painter().rect_filled(back, 0.0, BG);
+        }
+        let hint = tr("Search songs, albums, artists, playlists", "Şarkı, albüm, sanatçı, liste ara");
+        let response = search_field(ui, Id::new("phone-home-search"), rect, &mut self.phone.query, hint, tr("Clear", "Temizle"));
+        if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            self.remember_search();
+        }
     }
 
     pub(super) fn empty(&self, ui: &Ui, x0: f32, x1: f32, y: f32, message: &str) -> f32 {
@@ -350,85 +398,19 @@ impl App {
         y + 48.0
     }
 
-    fn card_grid(&mut self, ui: &Ui, tab: Tab, x0: f32, x1: f32, top: f32) -> f32 {
-        let lists = tab == Tab::Playlists;
-        let extra = usize::from(lists);
-        let count = self.cards(tab).len();
-        let columns = crate::app::modern::grid_columns(x1 - x0, CARD_MIN, CARD_GAP);
-        let w = (x1 - x0 - CARD_GAP * (columns - 1) as f32) / columns as f32;
-        let h = w + CARD_CAPTION;
-        let cell = |i: usize| {
-            let min = pos2(x0 + (i % columns) as f32 * (w + CARD_GAP), top + (i / columns) as f32 * h);
-            Rect::from_min_size(min, vec2(w, h))
-        };
-        if lists {
-            self.new_list_card(ui, cell(0));
-        }
-        let mut open = None;
-        for i in 0..count {
-            let rect = cell(i + extra);
-            if !ui.is_rect_visible(rect) {
-                continue;
-            }
-            let card = self.cards(tab)[i].clone();
-            let response = tap(ui, Id::new(("phone-card", &card.view)), Rect::from_min_size(rect.min, vec2(w, h - 14.0)));
-            let scale = bounce(ui, &response, 0.96);
-            let whole = Rect::from_min_size(rect.min, vec2(w, h - 22.0));
-            // Kart, ortasından küçülür.
-            let shrink = |p: egui::Pos2| whole.center() + (p - whole.center()) * scale;
-            let cover = Rect::from_min_max(shrink(rect.min), shrink(rect.min + vec2(w, w)));
-            collage(ui, &mut self.covers, &card.covers, &card.title, cover, 10.0);
-            if response.hovered() {
-                ui.painter().rect_filled(cover, 10.0, alpha(WHITE, 14));
-            }
-            let at = shrink(pos2(rect.left(), rect.top() + w + 8.0));
-            text(ui, at, Align2::LEFT_TOP, card.shown_title(), 15.0, Weight::Semi, WHITE, w);
-            text(ui, at + vec2(0.0, 20.0), Align2::LEFT_TOP, &card.subtitle(), 13.0, Weight::Regular, secondary(), w);
-            if response.clicked() {
-                open = Some(card.view);
-            }
-        }
-        if let Some(view) = open {
-            self.open_view(view);
-        }
-        let rows = (count + extra).div_ceil(columns);
-        let mut bottom = top + rows as f32 * h;
-        if count == 0 {
-            let message = if self.server.syncing() {
-                tr("Loading…", "Yükleniyor…").to_string()
-            } else if !self.server.note.is_empty() {
-                self.server.note.clone()
-            } else if lists {
-                tr("You have no playlists yet.\nCreate one with New Playlist.", "Henüz çalma listen yok.\nYeni Liste ile ilkini oluştur.").into()
-            } else {
-                tr("Nothing here yet.\nAdd a folder from Settings.", "Burada henüz bir şey yok.\nAyarlar'dan klasör ekleyebilirsin.").into()
-            };
-            bottom += self.empty(ui, x0, x1, bottom, &message);
-        }
-        bottom
-    }
-
-    fn new_list_card(&mut self, ui: &Ui, rect: Rect) {
-        let w = rect.width();
-        let response = tap(ui, Id::new("phone-new-list"), Rect::from_min_size(rect.min, vec2(w, w + 30.0)));
-        let cover = scaled(Rect::from_min_size(rect.min, vec2(w, w)), bounce(ui, &response, 0.96));
-        ui.painter().rect_filled(cover, 10.0, if response.hovered() { ELEVATED2 } else { ELEVATED });
-        icon(ui, Icon::Plus, cover.center(), 52.0, ACCENT);
-        let at = pos2(rect.left(), rect.top() + w + 8.0);
-        text(ui, at, Align2::LEFT_TOP, tr("New Playlist", "Yeni Liste"), 15.0, Weight::Semi, ACCENT, w);
-        if response.clicked() {
-            self.open_sheet(Sheet::Name { purpose: NameFor::NewList { with: None }, text: String::new() });
-        }
-    }
-
     /// Arama sonuçları ve "Şarkılar" sekmesi: kapaklı satırlar.
-    fn song_rows(&mut self, ui: &Ui, id: &str, x0: f32, x1: f32, top: f32, rows: &Rc<Vec<Track>>) -> f32 {
+    pub(super) fn song_rows(&mut self, ui: &Ui, id: &str, x0: f32, x1: f32, top: f32, rows: &Rc<Vec<Track>>) -> f32 {
         let h = Row::height(true);
         for i in visible(ui, top, h, rows.len()) {
             let track = &rows[i];
             let row = Row { index: i, track, subtitle: &subtitle(track), cover: true, trail: Trail::More };
             match self.track_row(ui, Id::new((id, "row", i)), x0, x1, top + i as f32 * h, row) {
-                Hit::Open => self.play_rows(rows, i, None),
+                Hit::Open => {
+                    if id == "search" {
+                        self.remember_search();
+                    }
+                    self.play_rows(rows, i, None);
+                }
                 Hit::Trail => self.open_sheet(Sheet::Track { track: Box::new(track.clone()), from: None }),
                 Hit::None => {}
             }
@@ -518,11 +500,40 @@ impl App {
 
         column(ui, ("detail", self.phone.detail_visit), DETAIL_W, |ui, x0, x1, top| {
             let nav = top + 6.0 + 22.0;
-            let back = self.phone.tab.label();
-            if nav_back(ui, Id::new("detail-back"), x0, nav, back) {
+            if self.phone.arranging {
+                if link(ui, Id::new("arrange-done"), pos2(x1, nav), Align2::RIGHT_CENTER, tr("Done", "Bitti"), 17.0, Weight::Semi, ACCENT) {
+                    self.phone.arranging = false;
+                }
+                let title = tr("Edit order", "Sırayı düzenle");
+                text(ui, pos2((x0 + x1) / 2.0, nav), Align2::CENTER_CENTER, title, 17.0, Weight::Semi, WHITE, x1 - x0 - 160.0);
+                let bottom = match &list {
+                    Some(id) => self.arrange_rows(ui, id, x0, x1, top + 64.0, &all),
+                    None => top,
+                };
+                return bottom + self.bottom_pad();
+            }
+            if nav_back(ui, Id::new("detail-back"), x0, nav, &self.back_label()) {
                 self.close_detail();
             }
             let mut right = x1 - 14.0;
+            if matches!(view, View::List(_) | View::Rule(_)) {
+                if icon_button(ui, Id::new("detail-more"), pos2(right, nav), 44.0, Icon::More, 26.0, ACCENT, tr("Options", "Seçenekler")) {
+                    self.open_sheet(Sheet::Card(view.clone()));
+                }
+                right -= 44.0;
+            }
+            if Self::can_love(&view) {
+                let loved = self.is_loved(&view);
+                let (heart, hint) = if loved {
+                    (Icon::Heart, tr("Remove from Favorites", "Favorilerden çıkar"))
+                } else {
+                    (Icon::HeartOutline, tr("Add to Favorites", "Favorilere ekle"))
+                };
+                if icon_button(ui, Id::new("detail-heart"), pos2(right, nav), 44.0, heart, 24.0, ACCENT, hint) {
+                    self.toggle_loved(&view);
+                }
+                right -= 44.0;
+            }
             if !is_album && !all.is_empty() {
                 let label = tr("Sort", "Sırala");
                 if icon_button(ui, Id::new("detail-sort"), pos2(right, nav), 44.0, Icon::Sort, 24.0, ACCENT, label) {
@@ -549,11 +560,20 @@ impl App {
                 y += 50.0;
             } else if let Some(header) = &header {
                 y = self.hero(ui, x0, x1, y, header, list.as_ref(), &all, &shown);
+                if matches!(view, View::Artist(_)) {
+                    let albums = collections::artist_albums(&self.phone.albums, &all);
+                    let before = y;
+                    y = self.shelf(ui, tr("Albums", "Albümler"), &albums, None, true, x0, x1, y);
+                    if y > before {
+                        y = section_title(ui, x0, x1, y, tr("Songs", "Şarkılar"));
+                    }
+                }
             }
 
             if all.is_empty() {
                 let message = match &list {
                     Some(_) => tr("This playlist is empty.\nPress Add Songs to fill it.", "Bu çalma listesi boş.\nŞarkı Ekle ile doldurmaya başla."),
+                    None if matches!(view, View::Rule(_)) => tr("No songs match these rules.", "Bu kurallara uyan şarkı yok."),
                     None => tr("Loading…", "Yükleniyor…"),
                 };
                 y += self.empty(ui, x0, x1, y, message);
@@ -573,24 +593,80 @@ impl App {
                 y += shown.len() as f32 * h;
             }
 
-            if let (Some(id), Some(header), false) = (&list, &header, self.phone.searching) {
-                y += 24.0 + 14.0;
-                let label = tr("Delete Playlist", "Çalma Listesini Sil");
-                let at = pos2((x0 + x1) / 2.0, y);
-                if link(ui, Id::new("detail-delete"), at, Align2::CENTER_TOP, label, 15.0, Weight::Regular, ACCENT) {
-                    self.open_sheet(Sheet::Confirm(Confirm::DeleteList(id.clone(), header.title.clone())));
-                }
-                y += 34.0;
-                let label = tr("Export as M3U", "M3U olarak dışa aktar");
-                if link(ui, Id::new("detail-export"), pos2((x0 + x1) / 2.0, y), Align2::CENTER_TOP, label, 15.0, Weight::Regular, ACCENT) {
-                    if let Some(index) = self.list_index(id) {
-                        self.export_m3u(index);
-                    }
-                }
-                y += 34.0;
-            }
             y + self.bottom_pad()
         });
+    }
+
+    /// Sürüklenerek sıralanan satırlar.
+    fn arrange_rows(&mut self, ui: &mut Ui, id: &ListId, x0: f32, x1: f32, top: f32, rows: &Rc<Vec<Track>>) -> f32 {
+        let hint = tr("Drag songs to reorder them.", "Şarkıları sürükleyerek sırala.");
+        let top = text(ui, pos2(x0, top), Align2::LEFT_TOP, hint, 13.0, Weight::Regular, secondary(), x1 - x0).bottom() + 10.0;
+        let h = Row::height(true);
+        let bottom = top + rows.len() as f32 * h;
+        let area = Rect::from_min_max(pos2(x0, top), pos2(x1, bottom));
+        let last = rows.len().saturating_sub(1);
+        let response = ui.interact(area, Id::new("arrange"), Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+        if let Some(at) = response.interact_pointer_pos().filter(|_| response.drag_started()) {
+            // Sürükleme eşiği aşılana kadar imleç komşu satıra kaymış olabilir.
+            let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(at);
+            self.phone.dragged = Some(((((from.y - top) / h).max(0.0) as usize).min(last), 0.0));
+        }
+        if let Some((_, offset)) = self.phone.dragged.as_mut().filter(|_| response.dragged()) {
+            *offset += response.drag_delta().y;
+            // Kenara gelince liste kayar; sürüklenen satır imlecin altında kalır.
+            let (clip, y) = (ui.clip_rect(), response.interact_pointer_pos().map_or(0.0, |p| p.y));
+            let speed = if y < clip.top() + 60.0 && top < clip.top() {
+                -8.0
+            } else if y > clip.bottom() - 100.0 && bottom + 100.0 > clip.bottom() {
+                8.0
+            } else {
+                0.0
+            };
+            if speed != 0.0 {
+                *offset += speed;
+                ui.scroll_with_delta_animation(vec2(0.0, -speed), egui::style::ScrollAnimation::none());
+                ui.ctx().request_repaint();
+            }
+        }
+        let moving = self.phone.dragged.map(|(from, offset)| {
+            let y = (from as f32 * h + offset).clamp(0.0, last as f32 * h);
+            (from, ((y / h).round() as usize).min(last), y)
+        });
+        for i in visible(ui, top - h, h, rows.len() + 1).filter(|i| *i < rows.len()) {
+            let place = match moving {
+                Some((from, _, _)) if i == from => continue,
+                Some((from, to, _)) if from < i && i <= to => i - 1,
+                Some((from, to, _)) if to <= i && i < from => i + 1,
+                _ => i,
+            };
+            let y = ui.ctx().animate_value_with_time(Id::new(("arrange", i)), place as f32 * h, if moving.is_some() { 0.15 } else { 0.0 });
+            self.arrange_row(ui, i, &rows[i], x0, x1, top + y);
+        }
+        let Some((from, to, y)) = moving else { return bottom };
+        let lifted = Rect::from_min_max(pos2(x0 - 8.0, top + y), pos2(x1 + 8.0, top + y + h));
+        shadow(ui, lifted, 10.0, 16.0);
+        ui.painter().rect_filled(lifted, 10.0, ELEVATED2);
+        self.arrange_row(ui, from, &rows[from], x0, x1, top + y);
+        if !response.dragged() {
+            self.phone.dragged = None;
+            if let Some(list) = self.list_index(id) {
+                self.move_in_list(list, from, to);
+            }
+        }
+        bottom
+    }
+
+    fn arrange_row(&mut self, ui: &Ui, i: usize, track: &Track, x0: f32, x1: f32, y: f32) {
+        let cy = y + Row::height(true) / 2.0;
+        let cover = Rect::from_center_size(pos2(x0 + 20.0, cy), vec2(40.0, 40.0));
+        artwork(ui, &mut self.covers, Some(&track.path), &track.title, cover, 6.0);
+        let (left, room) = (x0 + 52.0, x1 - x0 - 90.0);
+        text(ui, pos2(left, cy - 1.0), Align2::LEFT_BOTTOM, &track.title, 17.0, Weight::Regular, WHITE, room);
+        text(ui, pos2(left, cy + 2.0), Align2::LEFT_TOP, &track.artist, 13.0, Weight::Regular, secondary(), room);
+        icon(ui, Icon::Grip, pos2(x1 - 12.0, cy), 24.0, secondary());
+        if i > 0 {
+            hairline(ui, left, x1, y);
+        }
     }
 
     /// Kapak, ad, parça sayısı ve düğmeler; altındaki yüksekliği döndürür.
@@ -619,7 +695,10 @@ impl App {
             y = text(ui, pos2(cx, y), Align2::CENTER_TOP, &card.artist, 17.0, Weight::Regular, ACCENT, width).bottom();
         }
         y += 2.0;
-        let info = format!("{} · {}", songs_text(all.len()), length_text(card.secs));
+        let mut info = format!("{} · {}", songs_text(all.len()), length_text(card.secs));
+        if card.year > 0 {
+            info = format!("{} · {info}", card.year);
+        }
         y = text(ui, pos2(cx, y), Align2::CENTER_TOP, &info, 15.0, Weight::Regular, secondary(), width).bottom();
         if let Some((status, retry)) = self.download_status(&card.view, all) {
             y += 4.0;
@@ -718,8 +797,14 @@ impl App {
         column(&mut body, salt, DETAIL_W, |ui, x0, x1, top| {
             if tab != Tab::Songs && pick.is_none() {
                 let own = View::List(list.clone());
-                let groups: Vec<Card> =
-                    self.cards(tab).iter().filter(|c| c.view != own && matches(&query, c.shown_title())).cloned().collect();
+                // Akıllı listeler kullanıcının listelerinden önce gelir.
+                let smart: &[Card] = if tab == Tab::Playlists { &self.phone.smart } else { &[] };
+                let rules: &[Card] = if tab == Tab::Playlists { &self.phone.rules } else { &[] };
+                let groups: Vec<Card> = smart
+                    .iter()
+                    .chain(rules)
+                    .chain(self.cards(tab))
+                    .filter(|c| c.view != own && matches(&query, c.shown_title())).cloned().collect();
                 const H: f32 = 72.0;
                 for i in visible(ui, top, H, groups.len()) {
                     let card = &groups[i];

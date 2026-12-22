@@ -29,13 +29,16 @@ Yönetici izni gerekmez. Kurucu Başlat menüsü ve masaüstü kısayolları ekl
 ## Özellikler
 
 - **Hızlı.** Büyük kütüphanelerde bile akıcı kalan yerel Rust uygulaması; kapaklar arka planda çözülür.
-- **Kitaplık ve çalma listeleri.** Listelere, albümlere, şarkılara ya da türlere göre gezin; arama büyük/küçük harf ve Türkçe karakterlerden bağımsızdır. Listeleri birkaç tıklamayla oluşturun, adlandırın, sıralayın ve doldurun.
+- **Kitaplık ve çalma listeleri.** Ana sayfada son çalınanlar ve son eklenenler durur. Listelere, albümlere, sanatçılara, şarkılara ya da türlere göre gezin; arama büyük/küçük harf ve Türkçe karakterlerden bağımsızdır. Listeleri birkaç tıklamayla oluşturun, adlandırın, sıralayın ve doldurun.
 - **Her pencereye sığar.** Büyük ekranda geniş, pencereyi daraltınca telefon uygulaması kadar derli toplu.
 - **Kendi Jellyfin sunucunuz.** Giriş yapın; sunucudaki kitaplık ve çalma listeleri, bu bilgisayardan eklediğiniz klasörlerle birlikte görünür. Listelerde yaptığınız değişiklikler sunucuya kaydedilir, diğer cihazlarınızda da görünür. Şarkılar çalınmadan önce indirilir, sıradaki önceden hazırlanır.
 - **İndirmeler.** Bir listeyi, albümü ya da türü bilgisayarınızda tutun: özgün dosya olarak ya da daha az yer kaplayan 96, 128 veya 192 kbps kalitede.
 - **Boşluksuz çalma.** Şarkılar arada boşluk olmadan art arda çalar; isterseniz yumuşak geçiş (crossfade) açılır, ReplayGain etiketi olan dosyalarda ses düzeyi dengelenir. Çıkış aygıtı *Ayarlar*'dan seçilir.
 - **Kaldığınız yerden devam.** Oxitune'u yeniden açtığınızda son şarkı ve konumu geri gelir.
 - **Favoriler ve akıllı listeler.** Şarkıları favorilere ekleyin; *En çok dinlenenler*, *Son çalınanlar* ve *Son eklenenler* kendiliğinden dolar. Jellyfin'de favoriler ve dinlemeler sunucuyla eşitlenir; dinlemeler [ListenBrainz](https://listenbrainz.org)'e de gönderilebilir.
+- **Kendi akıllı listeleriniz ve klasörler.** Sanatçı, albüm, ad, tür, yıl, favori ya da çalınma sayısına göre kural koyun, liste kendiliğinden dolsun; çalma listelerini klasörlere ayırın, kendi kapağınızı verin. Kurallar ve klasörler bu bilgisayarda durur.
+- **Çevrimdışı da çalışır.** Sunucuya ulaşılamazken yapılan favori ve dinlemeler, bağlantı gelince gönderilir.
+- **Paylaşım kartı.** Şarkının ya da sözlerinden en çok altı satırın görselini kopyalayın veya kaydedin.
 - **Sıra.** *Sıradaki çal*, *Sıraya ekle* ve yeniden sıralanabilen *Sıradakiler* listesi.
 - **Sanatçılar, albümler, diskler.** Sanatçıya göre gezin; çok diskli albümler ve derlemeler bir arada kalır.
 - **Kitaplığınız güncel kalır.** Klasörler iki dakikada bir yeni ve silinmiş dosyalar için denetlenir. Kendi dosyalarınızın etiketlerini düzenleyin, M3U listelerini içe ya da dışa aktarın.

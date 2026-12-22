@@ -24,13 +24,15 @@ use oxitune_plugins::jellyfin::ListOp;
 use oxitune_plugins::update::Release;
 
 mod modern;
+mod outbox;
 mod phone;
 mod server;
 mod settings;
 mod upload;
 mod vinyra;
 
-pub use phone::list_cover;
+pub use outbox::Outbox;
+pub use phone::{list_cover, Kept};
 use phone::QUEUE;
 
 const ACCENT: Color32 = Color32::from_rgb(240, 160, 60);
@@ -333,7 +335,7 @@ impl App {
             server: server::ServerState::start(&saved, data_dir.clone(), tx.clone(), cc.egui_ctx.clone()),
             upload: Default::default(),
             vinyra: vinyra::VinyraState::new(saved.vinyra),
-            phone: phone::PhoneState::new(saved.local_only),
+            phone: phone::PhoneState::new(saved.local_only, saved.kept),
             queue: Queue::default(),
             lang: saved.lang,
             lang_auto: saved.lang_auto,
@@ -489,6 +491,8 @@ impl App {
             stats: self.stats.clone(),
             close_to_tray: self.close_to_tray,
             vinyra: self.vinyra.settings.clone(),
+            kept: self.phone.kept.clone(),
+            outbox: self.server.outbox.clone(),
             listenbrainz: self.listenbrainz.clone(),
             crossfade_secs: self.crossfade_secs,
             normalize: self.normalize,
@@ -809,7 +813,7 @@ impl App {
         let ctx = self.ctx.clone();
         let data_dir = self.data_dir.clone();
         std::thread::spawn(move || {
-            let result = match Lyrics::fetch_online_text(&track) {
+            let result = match enrich::find_lyrics(&track) {
                 Ok(Some(text)) => {
                     enrich::save_lyrics(&data_dir, &track.path, &text);
                     Ok(Lyrics::parse(&text, "lrclib.net"))
@@ -984,6 +988,7 @@ impl App {
         let track = track.clone();
         self.stats.record_play(&track, unix_now());
         self.scrobble(&track, Some(self.listen_started));
+        self.listen_finished(&track);
         self.stats_changed();
     }
 
@@ -1005,6 +1010,10 @@ impl App {
     /// İstatistiklerden türeyen listeleri (favoriler, en çok dinlenenler…) yeniler.
     fn stats_changed(&mut self) {
         self.phone.rev += 1;
+        // Favoriler gibi indirilen bir akıllı listeye yeni giren şarkı da insin.
+        if self.server.pinned.iter().any(|v| matches!(v, phone::View::Smart(_) | phone::View::Rule(_))) {
+            self.pump_downloads();
+        }
         if self.playlists.iter().any(|p| matches!(p.kind, PlaylistKind::Smart(_))) {
             self.refresh_smart_lists();
         }
@@ -1458,22 +1467,6 @@ impl App {
                 trf!("{minutes} min left", "{minutes} dk kaldı")
             }
         }
-    }
-
-    /// Dokundukça sıradaki seçeneğe geçer: kapalı → 15 dk → … → şarkının sonu → kapalı.
-    pub(crate) fn cycle_sleep(&mut self) {
-        let minutes_left = match self.sleep {
-            Some(Sleep::At(at)) => at.saturating_duration_since(std::time::Instant::now()).as_secs().div_ceil(60),
-            _ => 0,
-        };
-        let next = match self.sleep {
-            Some(Sleep::EndOfTrack) => None,
-            _ => match SLEEP_CHOICES_MIN.iter().find(|m| **m > minutes_left) {
-                Some(minutes) => Some(Sleep::At(std::time::Instant::now() + Duration::from_secs(minutes * 60))),
-                None => Some(Sleep::EndOfTrack),
-            },
-        };
-        self.set_sleep(next);
     }
 
     pub(crate) fn set_crossfade(&mut self, secs: f32) {

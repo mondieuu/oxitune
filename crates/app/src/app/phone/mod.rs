@@ -2,9 +2,14 @@
 //! ayarları. Bu dosya durumu ve eylemleri tutar; çizim `screens`, `pages` ve
 //! `draw` modüllerindedir.
 
+mod collections;
 pub mod draw;
+mod home;
 mod pages;
+mod rules;
 mod screens;
+mod settings;
+mod share;
 mod vinyra;
 
 use std::collections::{HashMap, HashSet};
@@ -12,11 +17,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use eframe::egui;
-use oxitune_core::{fold, tr, trf, Playlist, PlaylistKind, Repeat, SmartKind, Stats, Track};
+use oxitune_core::{fold, tr, trf, Playlist, PlaylistKind, Repeat, RuleList, SmartKind, Stats, Track};
 use oxitune_plugins::jellyfin::ListOp;
 
 use super::{App, PlayState};
 use crate::theme::ThemeKind;
+pub use collections::{loved_key, Kept};
 use draw::Slide;
 
 /// Çalma sırasının `App::playing` içindeki liste numarası.
@@ -28,18 +34,20 @@ const TOAST_SECS: f64 = 2.6;
 #[derive(Clone, Copy, PartialEq, Eq, Default, Hash, Debug)]
 pub enum Tab {
     #[default]
+    Home,
     Playlists,
-    Artists,
     Albums,
+    Artists,
     Songs,
     Genres,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [Tab::Playlists, Tab::Artists, Tab::Albums, Tab::Songs, Tab::Genres];
+    pub const ALL: [Tab; 6] = [Tab::Home, Tab::Playlists, Tab::Albums, Tab::Artists, Tab::Songs, Tab::Genres];
 
     pub fn label(self) -> &'static str {
         match self {
+            Tab::Home => tr("Home", "Ana Sayfa"),
             Tab::Playlists => tr("Playlists", "Listeler"),
             Tab::Artists => tr("Artists", "Sanatçılar"),
             Tab::Albums => tr("Albums", "Albümler"),
@@ -56,7 +64,7 @@ pub enum ListId {
     Local(String),
 }
 
-/// Açılabilen her şey: çalma listesi, albüm ya da tür.
+/// Açılabilen her şey: çalma listesi, albüm, tür, klasör…
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum View {
     List(ListId),
@@ -65,6 +73,10 @@ pub enum View {
     Artist(String),
     /// Favoriler, en çok dinlenenler gibi kendiliğinden dolan liste.
     Smart(SmartKind),
+    /// Kullanıcının kurallarıyla dolan akıllı liste.
+    Rule(String),
+    /// Çalma listelerini toplayan klasör.
+    Folder(String),
 }
 
 impl View {
@@ -77,6 +89,8 @@ impl View {
             View::Genre(name) => format!("genre:{name}"),
             View::Artist(name) => format!("artist:{name}"),
             View::Smart(kind) => format!("smart:{}", kind.key()),
+            View::Rule(id) => format!("rule:{id}"),
+            View::Folder(id) => format!("folder:{id}"),
         }
     }
 
@@ -90,6 +104,8 @@ impl View {
             "genre" => View::Genre(name),
             "artist" => View::Artist(name),
             "smart" => View::Smart(SmartKind::from_key(&name)?),
+            "rule" => View::Rule(name),
+            "folder" => View::Folder(name),
             _ => return None,
         })
     }
@@ -130,6 +146,8 @@ pub struct Card {
     pub artist: String,
     pub count: usize,
     pub secs: f64,
+    /// Albümün yılı; bilinmiyorsa 0.
+    pub year: u32,
     /// Kapak anahtarları; dört taneyse yan yana gösterilir.
     pub covers: Vec<PathBuf>,
 }
@@ -139,6 +157,9 @@ pub struct Card {
 pub enum NameFor {
     NewList { with: Option<Box<Track>> },
     Rename(ListId),
+    /// Yeni klasör; `with` verilirse o liste içine taşınır.
+    NewFolder { with: Option<View> },
+    RenameFolder(String),
     Upload,
     /// ListenBrainz belirteci.
     Token,
@@ -149,6 +170,32 @@ pub enum Confirm {
     DeleteList(ListId, String),
     RemoveDownload(View),
     RemoveAllDownloads,
+    DeleteRule(String, String),
+    DeleteFolder(String, String),
+    SignOut,
+}
+
+/// Seçeneklerinden biri işaretlenen pencere.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    Theme,
+    Language,
+    Crossfade,
+    Sleep,
+    Output,
+    Quality,
+    /// Akıllı liste düzenlenirken: kaçıncı kuralın neye baktığı ve türü.
+    Field(usize),
+    Genre(usize),
+    Order,
+    Limit,
+}
+
+/// Görsel olarak paylaşılacak şarkı ve varsa sözleri.
+#[derive(Clone)]
+pub struct ShareCard {
+    pub track: Track,
+    pub lines: Vec<String>,
 }
 
 /// Üste açılan pencereler.
@@ -157,6 +204,16 @@ pub enum Sheet {
     Track { track: Box<Track>, from: Option<ListId> },
     Sort,
     Quality(View),
+    /// Bir kartın (liste, klasör, albüm…) seçenekleri.
+    Card(View),
+    /// "Oluştur": liste, akıllı liste ya da klasör.
+    Create,
+    /// Listenin taşınacağı klasör.
+    MoveTo(View),
+    Pick(Pick),
+    Share(Box<ShareCard>),
+    /// Paylaşılacak söz satırlarını seçme.
+    ShareLines { card: Box<ShareCard>, chosen: Vec<usize> },
     UploadList,
     /// Sırada bekleyen şarkılar.
     Queue,
@@ -183,6 +240,12 @@ pub struct PhoneState {
     /// Açık listenin sırası; üstünde başka sayfa açılıp kapanınca yeri korunur.
     detail_visit: u32,
     detail: Option<View>,
+    /// Açık sayfanın altında kalanlar ve kaydırma yerleri; geri gidince açılır.
+    trail: Vec<(View, u32)>,
+    /// Liste sürüklenerek sıralanıyor.
+    arranging: bool,
+    /// Sürüklenen satır ve ne kadar kaydığı.
+    dragged: Option<(usize, f32)>,
     detail_slide: Slide,
     searching: bool,
     detail_query: String,
@@ -206,6 +269,20 @@ pub struct PhoneState {
     /// Kitaplık ya da listeler değiştikçe artar; önbellekler buna bakar.
     pub rev: u64,
     cards_rev: Option<u64>,
+    /// Arama alanının son odaklandığı an; son aramalar o sırada görünür.
+    search_at: Option<f64>,
+    pub kept: Kept,
+    /// Düzenlenen akıllı liste ve ona uyan şarkı sayısı.
+    draft: RuleList,
+    draft_count: Option<(RuleList, u64, usize)>,
+    rule_slide: Slide,
+    share: Option<(egui::Rect, share::ShareTo)>,
+    smart: Vec<Card>,
+    rules: Vec<Card>,
+    /// Ana sayfa rafları.
+    recent: Vec<Card>,
+    new: Vec<Card>,
+    loved: Vec<Card>,
     playlists: Vec<Card>,
     artists: Vec<Card>,
     albums: Vec<Card>,
@@ -214,13 +291,17 @@ pub struct PhoneState {
 }
 
 impl PhoneState {
-    pub fn new(local_only: bool) -> Self {
-        PhoneState { local_only, ..Default::default() }
+    pub fn new(local_only: bool, kept: Kept) -> Self {
+        PhoneState { local_only, kept, ..Default::default() }
     }
 
-    /// Çıkış yapılınca ekranlar başa döner.
+    /// Çıkış yapılınca ekranlar başa döner. Akıllı listeler ve klasörler bu
+    /// bilgisayarın olduğu için kalır; sunucudan gelen sanatçı kayıtları gider.
     pub fn reset(&mut self) {
-        *self = PhoneState { rev: self.rev + 1, ..Default::default() };
+        let mut kept = std::mem::take(&mut self.kept);
+        let artists = std::mem::take(&mut kept.artist_ids);
+        kept.loved.retain(|key| !artists.contains_key(key));
+        *self = PhoneState { rev: self.rev + 1, kept, ..Default::default() };
     }
 }
 
@@ -299,6 +380,7 @@ pub fn album_cards(tracks: &[Track]) -> Vec<Card> {
                 artist,
                 count: songs.len(),
                 secs: seconds(&songs),
+                year: songs.iter().filter_map(|t| t.year).max().unwrap_or(0),
                 covers: vec![first.path.clone()],
             }
         })
@@ -324,7 +406,7 @@ pub fn artist_cards(tracks: &[Track]) -> Vec<Card> {
         .map(|(name, songs)| {
             let mut albums = HashSet::new();
             let covers = songs.iter().filter(|t| albums.insert(album_key(t))).take(4).map(|t| t.path.clone()).collect();
-            Card { view: View::Artist(name.clone()), title: name, artist: String::new(), count: songs.len(), secs: seconds(&songs), covers }
+            Card { view: View::Artist(name.clone()), title: name, artist: String::new(), count: songs.len(), secs: seconds(&songs), year: 0, covers }
         })
         .collect();
     cards.sort_by_cached_key(|c| fold(&c.title));
@@ -337,14 +419,14 @@ pub fn smart_cards(stats: &Stats, tracks: &[Track]) -> Vec<Card> {
         .into_iter()
         .filter_map(|kind| {
             let songs = stats.smart(kind, tracks);
-            let mut albums = HashSet::new();
-            let covers = songs.iter().filter(|t| albums.insert(album_key(t))).take(4).map(|t| t.path.clone()).collect();
+            let covers = collections::covers_of(&songs);
             (!songs.is_empty()).then(|| Card {
                 view: View::Smart(kind),
                 title: kind.label().to_string(),
                 artist: String::new(),
                 count: songs.len(),
                 secs: songs.iter().map(|t| t.duration_secs).sum(),
+                year: 0,
                 covers,
             })
         })
@@ -364,6 +446,7 @@ pub fn genre_cards(tracks: &[Track]) -> Vec<Card> {
                 artist: String::new(),
                 count: songs.len(),
                 secs: seconds(&songs),
+                year: 0,
                 covers,
             }
         })
@@ -463,6 +546,8 @@ impl App {
                 tracks
             }
             View::Smart(kind) => self.stats.smart(*kind, &self.library.tracks),
+            View::Rule(id) => self.rule(id).map(|rule| self.rule_tracks(rule)).unwrap_or_default(),
+            View::Folder(_) => Vec::new(),
             View::Genre(name) => {
                 let mut tracks = pick(&|t| genre_of(t) == name);
                 sort_tracks(&mut tracks, Sort::Title);
@@ -482,14 +567,34 @@ impl App {
         self.phone.artists = artist_cards(&self.library.tracks);
         let mut lists: Vec<Card> = self.playlists.iter().filter_map(list_card).collect();
         lists.sort_by_cached_key(|c| fold(&c.title));
-        // Akıllı listeler kullanıcının listelerinden önce gelir.
-        self.phone.playlists = smart_cards(&self.stats, &self.library.tracks);
-        self.phone.playlists.extend(lists);
+        self.phone.playlists = lists;
+        self.phone.smart = smart_cards(&self.stats, &self.library.tracks);
+        let mut rules: Vec<Card> = self.phone.kept.collections.rules.iter().map(|rule| self.rule_card(rule)).collect();
+        rules.sort_by_cached_key(|c| fold(&c.title));
+        self.phone.rules = rules;
+        self.phone.recent = collections::recent_albums(&self.phone.albums, &self.library.tracks, &self.stats);
+        self.phone.new = collections::new_albums(&self.phone.albums, &self.library.tracks);
+        let loved = self.phone.artists.iter().chain(&self.phone.albums).filter(|c| self.is_loved(&c.view)).cloned().collect();
+        self.phone.loved = loved;
         // Açık liste başka bir cihazdan silindiyse kapat.
-        if let Some(View::List(id)) = &self.phone.detail {
-            if self.phone.detail_slide.is_open() && self.list_index(id).is_none() {
-                self.close_detail();
-            }
+        let gone = |app: &Self, view: &View| matches!(view, View::List(id) if app.list_index(id).is_none());
+        let trail = std::mem::take(&mut self.phone.trail);
+        self.phone.trail = trail.into_iter().filter(|(view, _)| !gone(self, view)).collect();
+        if self.phone.detail_slide.is_open() && self.phone.detail.as_ref().is_some_and(|view| gone(self, view)) {
+            self.close_detail();
+        }
+    }
+
+    fn rule_card(&self, rule: &RuleList) -> Card {
+        let songs = self.rule_tracks(rule);
+        Card {
+            view: View::Rule(rule.id.clone()),
+            title: rule.name.clone(),
+            artist: String::new(),
+            count: songs.len(),
+            secs: songs.iter().map(|t| t.duration_secs).sum(),
+            year: 0,
+            covers: collections::covers_of(&songs),
         }
     }
 
@@ -499,18 +604,21 @@ impl App {
             Tab::Artists => &self.phone.artists,
             Tab::Albums => &self.phone.albums,
             Tab::Genres => &self.phone.genres,
-            Tab::Songs => &[],
+            Tab::Home | Tab::Songs => &[],
         }
     }
 
     fn card(&self, view: &View) -> Option<Card> {
-        let tab = match view {
-            View::List(_) | View::Smart(_) => Tab::Playlists,
-            View::Artist(_) => Tab::Artists,
-            View::Album(_) => Tab::Albums,
-            View::Genre(_) => Tab::Genres,
+        let cards = match view {
+            View::List(_) => &self.phone.playlists,
+            View::Smart(_) => &self.phone.smart,
+            View::Rule(_) => &self.phone.rules,
+            View::Artist(_) => &self.phone.artists,
+            View::Album(_) => &self.phone.albums,
+            View::Genre(_) => &self.phone.genres,
+            View::Folder(_) => return self.folder_cards().into_iter().find(|c| c.view == *view),
         };
-        self.cards(tab).iter().find(|c| c.view == *view).cloned()
+        cards.iter().find(|c| c.view == *view).cloned()
     }
 
     /// Ekranda görünen (sıralanmış, süzülmüş) parçalar. `view` yoksa bütün
@@ -659,21 +767,45 @@ impl App {
 
     // ---------------------------------------------------------------- gezinme
 
+    /// Sayfayı açar; açık bir sayfanın içindeyse onun üstüne gelir.
     fn open_view(&mut self, view: View) {
         if self.phone.detail.as_ref() != Some(&view) {
             self.phone.sort = Sort::ListOrder;
         }
+        if !self.phone.detail_slide.is_open() {
+            self.phone.trail.clear();
+        } else if let Some(below) = self.phone.detail.take().filter(|v| *v != view) {
+            self.phone.trail.push((below, self.phone.detail_visit));
+        }
         self.phone.visit += 1;
         self.phone.detail_visit = self.phone.visit;
         self.phone.detail = Some(view);
-        self.phone.searching = false;
-        self.phone.detail_query.clear();
+        self.settle_detail();
         self.phone.detail_slide.set(true, &self.ctx);
     }
 
+    /// Geri: altta kalan sayfa varsa ona, yoksa ana ekrana döner.
     fn close_detail(&mut self) {
         self.phone.adder.set(false, &self.ctx);
-        self.phone.detail_slide.set(false, &self.ctx);
+        match self.phone.trail.pop() {
+            Some((view, visit)) => {
+                self.phone.detail = Some(view);
+                self.phone.detail_visit = visit;
+                self.phone.sort = Sort::ListOrder;
+                self.settle_detail();
+            }
+            None => {
+                self.phone.arranging = false;
+                self.phone.detail_slide.set(false, &self.ctx);
+            }
+        }
+    }
+
+    fn settle_detail(&mut self) {
+        self.phone.searching = false;
+        self.phone.detail_query.clear();
+        self.phone.arranging = false;
+        self.phone.dragged = None;
     }
 
     fn open_sheet(&mut self, sheet: Sheet) {
@@ -699,6 +831,8 @@ impl App {
             self.close_upload();
         } else if self.vinyra.slide.is_open() {
             self.close_vinyra();
+        } else if self.phone.rule_slide.is_open() {
+            self.phone.rule_slide.set(false, &ctx);
         } else if self.phone.adder.is_open() {
             self.phone.adder_query.clear();
             if self.phone.adder_pick.take().is_none() {
@@ -710,6 +844,8 @@ impl App {
             if self.phone.searching {
                 self.phone.searching = false;
                 self.phone.detail_query.clear();
+            } else if self.phone.arranging {
+                self.settle_detail();
             } else {
                 self.close_detail();
             }
@@ -749,19 +885,19 @@ impl App {
         let Some(index) = self.list_index(id).filter(|_| !name.is_empty()) else { return };
         self.rename_playlist(index, name);
         if let ListId::Local(_) = id {
-            let view = View::List(ListId::Local(name.to_string()));
-            if self.phone.detail == Some(View::List(id.clone())) {
-                self.phone.visit += 1;
-        self.phone.detail_visit = self.phone.visit;
-        self.phone.detail = Some(view);
-            }
+            let new = ListId::Local(name.to_string());
+            self.list_renamed(id, Some(&new));
+            let (old, new) = (View::List(id.clone()), View::List(new));
+            let open = self.phone.trail.iter_mut().map(|(view, _)| view).chain(self.phone.detail.iter_mut());
+            open.filter(|view| **view == old).for_each(|view| *view = new.clone());
         }
         self.phone.rev += 1;
         self.notify(trf!("Renamed to “{name}”", "Yeni adı: “{name}”"));
     }
 
     fn delete_list(&mut self, id: &ListId, name: &str) {
-        self.close_detail();
+        self.leave(&View::List(id.clone()));
+        self.list_renamed(id, None);
         match (id, self.list_index(id)) {
             (ListId::Server(id), _) => self.server_op(ListOp::Delete { id: id.clone() }),
             (_, Some(index)) => self.delete_playlist(index),
@@ -882,10 +1018,7 @@ fn list_card(playlist: &Playlist) -> Option<Card> {
     }
     let covers = match (&playlist.server_id, &playlist.image_tag) {
         (Some(id), Some(tag)) => vec![list_cover(id, tag)],
-        _ => {
-            let mut albums = HashSet::new();
-            playlist.tracks.iter().filter(|t| albums.insert(album_key(t))).take(4).map(|t| t.path.clone()).collect()
-        }
+        _ => collections::covers_of(&playlist.tracks),
     };
     Some(Card {
         view: View::List(match &playlist.server_id {
@@ -896,6 +1029,7 @@ fn list_card(playlist: &Playlist) -> Option<Card> {
         artist: String::new(),
         count: playlist.tracks.len(),
         secs: playlist.tracks.iter().map(|t| t.duration_secs).sum(),
+        year: 0,
         covers,
     })
 }
@@ -986,11 +1120,27 @@ mod tests {
             View::List(ListId::Local("Yol: 2".into())),
             View::Album("barış manço/24 ayar".into()),
             View::Genre("Rock".into()),
+            View::Rule("r1".into()),
+            View::Folder("f1".into()),
         ];
         for view in views {
             assert_eq!(View::from_key(&view.key()), Some(view));
         }
         assert_eq!(View::from_key("bozuk"), None);
+    }
+
+    #[test]
+    fn signing_out_keeps_what_belongs_to_this_pc() {
+        let mut kept = Kept::default();
+        kept.collections.folders.push(oxitune_core::Folder { id: "f".into(), ..Default::default() });
+        let (server, local) = (View::Artist("Ada".into()), View::Album("ada/bir".into()));
+        kept.loved = [loved_key(&server), loved_key(&local)].into();
+        kept.artist_ids = [(loved_key(&server), "x1".to_string())].into();
+        let mut phone = PhoneState::new(false, kept);
+        phone.reset();
+        assert_eq!(phone.kept.collections.folders.len(), 1);
+        assert_eq!(phone.kept.loved, [loved_key(&local)].into());
+        assert!(phone.kept.artist_ids.is_empty());
     }
 
     #[test]

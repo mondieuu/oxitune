@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
 use oxitune_core::{tr, trf, Playlist, PlaylistKind, Track};
-use oxitune_plugins::jellyfin::{self, Connection, ListOp, PlayReport, ServerList};
+use oxitune_plugins::jellyfin::{self, Connection, Delivery, ListOp, Loved, Pending, PlayReport, ServerList};
 
 use super::phone::{self, View, QUEUE};
-use super::{App, BgMsg, PlayState};
+use super::{App, BgMsg, Outbox, PlayState};
 use crate::enrich;
 use crate::state::SavedState;
 
@@ -32,15 +32,20 @@ enum Job {
     SignOut(Connection),
     Sync(Connection),
     Op(Connection, ListOp),
-    Favorite(Connection, String, bool),
+    /// Bekleyen favori ve dinlemeleri sırayla gönderir.
+    Flush(Connection, Vec<Pending>),
     Report(Connection, PlayReport),
 }
 
 pub enum ServerMsg {
     SignedIn(Result<Connection, String>),
-    Synced { url: String, user_id: String, result: Result<(Vec<Track>, Vec<ServerList>), String> },
+    Synced { url: String, user_id: String, result: Result<(Vec<Track>, Vec<ServerList>, Option<Loved>), String> },
     Edited { url: String, user_id: String, created: Option<String>, result: Result<Vec<ServerList>, String> },
     Fetched { path: PathBuf, result: Result<(), String> },
+    /// Bekleyen değişikliklerden hangileri bitti (gönderildi ya da reddedildi).
+    Flushed { url: String, user_id: String, done: Vec<bool>, offline: bool },
+    /// Çalmaya başlandığı sunucuya bildirilemedi; dinleme sonra gönderilir.
+    Unreported(String),
 }
 
 pub struct ServerState {
@@ -74,6 +79,12 @@ pub struct ServerState {
     confirm_delete: Option<(String, String)>,
     /// Bu bilgisayarda az önce değişen favoriler; eski bir eşitleme yanıtı bunları geri almasın.
     favorite_changed: HashMap<String, Instant>,
+    /// Sunucuya ulaşılınca gönderilecekler.
+    pub(super) outbox: Outbox,
+    /// Son istekte sunucuya ulaşılamadı.
+    pub(super) offline: bool,
+    /// Başladığı bildirilemeyen parça.
+    unreported: Option<String>,
     /// Sunucuya çalmakta olduğu bildirilen parça ve son bildirim zamanı.
     reported: Option<(String, Instant)>,
 }
@@ -101,17 +112,28 @@ impl ServerState {
                         let _ = connection.sign_out();
                         continue;
                     }
-                    // Sonucu arayüzü ilgilendirmeyen bildirimler.
-                    Job::Favorite(c, item, on) => {
-                        let _ = c.set_favorite(&item, on);
-                        continue;
+                    Job::Flush(c, pending) => {
+                        let mut done = Vec::with_capacity(pending.len());
+                        let mut offline = false;
+                        for item in &pending {
+                            match c.deliver(item) {
+                                Delivery::Offline => {
+                                    offline = true;
+                                    break;
+                                }
+                                result => done.push(result != Delivery::Later),
+                            }
+                        }
+                        ServerMsg::Flushed { url: c.url, user_id: c.user_id, done, offline }
                     }
-                    Job::Report(c, report) => {
-                        let _ = c.report(&report);
-                        continue;
-                    }
+                    Job::Report(c, report) => match (c.report(&report), report) {
+                        (Err(_), PlayReport::Start { item }) => ServerMsg::Unreported(item),
+                        _ => continue,
+                    },
                     Job::Sync(c) => {
-                        let result = c.tracks(&data_dir).and_then(|tracks| Ok((tracks, c.playlists()?)));
+                        // Albüm ve sanatçı favorileri alınamazsa eldekiler kalır.
+                        let result =
+                            c.tracks(&data_dir).and_then(|tracks| Ok((tracks, c.playlists()?))).map(|(t, l)| (t, l, c.loved().ok()));
                         ServerMsg::Synced { url: c.url, user_id: c.user_id, result }
                     }
                     Job::Op(c, op) => {
@@ -150,6 +172,9 @@ impl ServerState {
             waiting: None,
             confirm_delete: None,
             favorite_changed: HashMap::new(),
+            outbox: saved.outbox.clone(),
+            offline: false,
+            unreported: None,
             reported: None,
         };
         state.scan_cache();
@@ -236,6 +261,8 @@ impl App {
     pub(super) fn sync_server(&mut self) {
         let Some(connection) = self.server.connection.clone() else { return };
         self.server.last_sync = Some(Instant::now());
+        // Önce bekleyenler: eşitleme, burada yapılmış değişiklikleri de görsün.
+        self.flush_outbox();
         if self.state == PlayState::Stopped {
             self.status = tr("Syncing with the server…", "Sunucuyla eşitleniyor…").into();
         }
@@ -251,7 +278,7 @@ impl App {
     }
 
     pub(super) fn on_server(&mut self, msg: ServerMsg) {
-        if !matches!(msg, ServerMsg::Fetched { .. }) {
+        if !matches!(msg, ServerMsg::Fetched { .. } | ServerMsg::Unreported(_)) {
             self.server.busy = self.server.busy.saturating_sub(1);
         }
         match msg {
@@ -272,10 +299,14 @@ impl App {
             ServerMsg::Synced { url, user_id, result } if self.server.is_current(&url, &user_id) => match result {
                 // Bu arada kalite yeniden değiştiyse sıradaki eşitleme geçerlidir.
                 Ok(_) if self.server.syncing() && self.server.renaming => {}
-                Ok((tracks, lists)) => {
+                Ok((tracks, lists, loved)) => {
                     let count = tracks.len();
                     self.merge_server_tracks(tracks);
                     self.apply_server_lists(&lists, None);
+                    if let Some(loved) = loved {
+                        self.absorb_loved(loved);
+                    }
+                    self.server.offline = false;
                     self.server.note.clear();
                     self.server.renaming = false;
                     self.server.scan_cache();
@@ -287,6 +318,7 @@ impl App {
                 Err(e) => {
                     self.status = e.clone();
                     self.server.note = e;
+                    self.server.offline = true;
                 }
             },
             ServerMsg::Edited { url, user_id, created, result } if self.server.is_current(&url, &user_id) => match result {
@@ -304,7 +336,23 @@ impl App {
                     self.sync_server();
                 }
             },
-            ServerMsg::Synced { .. } | ServerMsg::Edited { .. } => {}
+            ServerMsg::Flushed { url, user_id, done, offline } if self.server.is_current(&url, &user_id) => {
+                self.server.outbox.finish(&done);
+                // Gönderim sürerken eklenenler beklemesin.
+                if !offline && done.iter().all(|d| *d) {
+                    self.flush_outbox();
+                }
+            }
+            ServerMsg::Synced { .. } | ServerMsg::Edited { .. } | ServerMsg::Flushed { .. } => {}
+            ServerMsg::Unreported(item) => {
+                // Yanıt, parça "dinlendi" sayıldıktan sonra da gelebilir.
+                let counted = self.counted && self.playing_id() == Some(&item);
+                if counted {
+                    self.server.outbox.played(item, self.listen_started);
+                } else {
+                    self.server.unreported = Some(item);
+                }
+            }
             ServerMsg::Fetched { path, result } => {
                 self.server.inflight.remove(&path);
                 match &result {
@@ -361,9 +409,73 @@ impl App {
 
     /// Favoriyi sunucuya da yazar (parça sunucudaysa ve oturum açıksa).
     pub(super) fn send_favorite(&mut self, track: &Track, on: bool) {
-        let (Some(remote), Some(connection)) = (&track.remote, self.server.connection.clone()) else { return };
-        self.server.favorite_changed.insert(remote.id.clone(), Instant::now());
-        let _ = self.server.jobs.send(Job::Favorite(connection, remote.id.clone(), on));
+        if let Some(remote) = &track.remote {
+            self.send_favorite_id(remote.id.clone(), on);
+        }
+    }
+
+    /// Parça, albüm ya da sanatçı favorisi. Sunucuya ulaşılamazsa bekler.
+    pub(super) fn send_favorite_id(&mut self, item: String, on: bool) {
+        if !self.server.connected() {
+            return;
+        }
+        self.server.favorite_changed.insert(item.clone(), Instant::now());
+        self.server.outbox.favorite(item, on);
+        self.flush_outbox();
+    }
+
+    fn flush_outbox(&mut self) {
+        let Some(connection) = self.server.connection.clone() else { return };
+        if let Some(pending) = self.server.outbox.begin() {
+            self.server.send(Job::Flush(connection, pending));
+        }
+    }
+
+    fn playing_id(&self) -> Option<&String> {
+        self.now_playing.as_ref().and_then(|t| t.remote.as_ref()).map(|r| &r.id)
+    }
+
+    /// Parça "dinlendi" sayıldı. Başladığı sunucuya bildirilememişse sunucu bu
+    /// dinlemeyi bilmez; bağlanınca tarihiyle gönderilir.
+    pub(super) fn listen_finished(&mut self, track: &Track) {
+        let id = track.remote.as_ref().map(|r| &r.id);
+        if let Some(item) = self.server.unreported.take_if(|item| Some(&*item) == id) {
+            self.server.outbox.played(item, self.listen_started);
+        }
+    }
+
+    /// Bu bilgisayarda az önce değişen favori, eski bir yanıtla geri alınmasın.
+    fn favorite_is_newer_here(&self, id: &str) -> bool {
+        self.server.favorite_changed.contains_key(id) || self.server.outbox.has_favorite(id)
+    }
+
+    /// Sunucudaki albüm ve sanatçı favorilerini işler.
+    fn absorb_loved(&mut self, loved: Loved) {
+        let albums: HashSet<String> =
+            self.library.tracks.iter().filter_map(|t| t.remote.as_ref()).map(|r| r.album_id.clone()).collect();
+        let kept = &self.phone.kept;
+        let mut next = kept.loved.clone();
+        for id in albums.iter().filter(|id| !self.favorite_is_newer_here(id)) {
+            let key = phone::loved_key(&View::Album(id.clone()));
+            next.remove(&key);
+            if loved.albums.contains(id) {
+                next.insert(key);
+            }
+        }
+        let mut ids = std::collections::BTreeMap::new();
+        for artist in loved.artists {
+            let key = phone::loved_key(&View::Artist(artist.name));
+            if !self.favorite_is_newer_here(&artist.id) {
+                next.remove(&key);
+                if artist.favorite {
+                    next.insert(key.clone());
+                }
+            }
+            ids.insert(key, artist.id);
+        }
+        self.phone.kept.loved = next;
+        self.phone.kept.artist_ids = ids;
+        self.phone.rev += 1;
     }
 
     /// Çalan parçayı sunucuya bildirir: başladı / sürüyor / bitti.
@@ -403,7 +515,8 @@ impl App {
     fn merge_server_tracks(&mut self, mut tracks: Vec<Track>) {
         let recent = &mut self.server.favorite_changed;
         recent.retain(|_, at| at.elapsed() < FAVORITE_GRACE);
-        self.stats.absorb_server(&tracks, |id| recent.contains_key(id));
+        let outbox = &self.server.outbox;
+        self.stats.absorb_server(&tracks, |id| recent.contains_key(id) || outbox.has_favorite(id));
         let checked: HashSet<PathBuf> =
             self.library.tracks.iter().filter(|t| t.online_checked).map(|t| t.path.clone()).collect();
         for track in &mut tracks {
@@ -486,9 +599,13 @@ impl App {
             self.queue.tracks.clear();
         }
         self.phone.reset();
+        self.phone.kept.searches.clear();
         self.reset_upload();
         self.server.pinned.clear();
         self.server.failed.clear();
+        self.server.outbox = Outbox::default();
+        self.server.offline = false;
+        self.server.unreported = None;
         let _ = self.server.jobs.send(Job::SignOut(connection));
         enrich::set_server(None);
         self.server.waiting = None;
@@ -568,14 +685,20 @@ impl App {
         }
         let (tx, ctx, track) = (self.tx.clone(), self.ctx.clone(), track.clone());
         let data_dir = self.data_dir.clone();
+        let online = self.auto_online;
         std::thread::spawn(move || {
             let result = connection.download(&track);
             if result.is_ok() {
                 // Kapak da hazır olsun; arayüz yalnızca diskten okur.
                 enrich::load_or_fetch_cover(&data_dir, &track.path);
             }
-            let _ = tx.send(BgMsg::Server(ServerMsg::Fetched { path: track.path, result }));
+            let ready = result.is_ok();
+            let _ = tx.send(BgMsg::Server(ServerMsg::Fetched { path: track.path.clone(), result }));
             ctx.request_repaint();
+            // Çalma sözü beklemesin; söz sonradan yazılır.
+            if ready {
+                enrich::keep_lyrics(&data_dir, &track, online);
+            }
         });
         true
     }
@@ -633,7 +756,7 @@ impl App {
     }
 
     /// İndirilen listelerden inmemiş parçaları sırayla indirir.
-    fn pump_downloads(&mut self) {
+    pub(super) fn pump_downloads(&mut self) {
         if !self.server.connected() || self.server.renaming {
             return;
         }

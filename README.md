@@ -41,13 +41,16 @@ Oxitune starts in Turkish. To switch to English, click the gear and pick **Engli
 ## Features
 
 - **Fast.** A native Rust app (egui) that starts instantly and stays responsive with large libraries; album art is decoded on a background thread.
-- **Library and playlists.** Browse by playlist, album, song or genre, and search in a way that ignores case and diacritics. Create, rename, sort and fill playlists in a few clicks.
+- **Library and playlists.** A home page with what you played and added last. Browse by playlist, album, artist, song or genre, and search in a way that ignores case and diacritics. Create, rename, sort and fill playlists in a few clicks.
 - **Fits any window.** Wide on a big screen, and as compact as a phone app when you make the window narrow.
 - **Your own Jellyfin server.** Sign in and the server's library and playlists appear, next to any folders you add from this PC. Changes to playlists are saved on the server, so they show up on your other devices. Songs are downloaded before they play and the next one is fetched ahead.
 - **Downloads.** Keep a playlist, album or genre on your PC, as the original files or as smaller 96, 128 or 192 kbps copies.
 - **Gapless playback.** Songs follow each other without a gap, with an optional crossfade, and the volume is evened out for files that carry a ReplayGain tag. Pick the output device in *Settings*.
 - **Picks up where you left off.** The last song and its position come back when you start Oxitune again.
 - **Favorites and smart lists.** Mark songs as favorites; *Most played*, *Recently played* and *Recently added* fill themselves. With Jellyfin, favorites and listens are kept in sync with the server, and listens can also be sent to [ListenBrainz](https://listenbrainz.org).
+- **Your own smart lists and folders.** Set rules by artist, album, title, genre, year, favorites or plays and the list fills itself; group playlists in folders and give them your own cover. Rules and folders stay on this PC.
+- **Works offline.** Favorites and plays made while the server is unreachable are sent when it comes back.
+- **Share cards.** Copy or save a picture of the song, or of up to six lines of its lyrics.
 - **Queue.** *Play next*, *Add to queue*, and an *Up next* list you can reorder.
 - **Artists, albums, discs.** Browse by artist; multi-disc albums and compilations stay together.
 - **Your library stays current.** Folders are checked every two minutes for new and deleted files. Edit the tags of your own files, and import or export M3U playlists.

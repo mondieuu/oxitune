@@ -27,6 +27,15 @@ pub const ELEVATED: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1E);
 pub const ELEVATED2: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x2E);
 pub const TAB: Color32 = Color32::from_rgb(0x63, 0x63, 0x66);
 pub const WHITE: Color32 = Color32::WHITE;
+// Simge zeminlerindeki iOS sistem renkleri (koyu görünüm).
+pub const RED: Color32 = Color32::from_rgb(0xFF, 0x45, 0x3A);
+pub const ORANGE: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x0A);
+pub const GREEN: Color32 = Color32::from_rgb(0x30, 0xD1, 0x58);
+pub const TEAL: Color32 = Color32::from_rgb(0x40, 0xC8, 0xE0);
+pub const BLUE: Color32 = Color32::from_rgb(0x0A, 0x84, 0xFF);
+pub const INDIGO: Color32 = Color32::from_rgb(0x5E, 0x5C, 0xE6);
+pub const PURPLE: Color32 = Color32::from_rgb(0xBF, 0x5A, 0xF2);
+pub const GREY: Color32 = Color32::from_rgb(0x8E, 0x8E, 0x93);
 
 pub fn fill() -> Color32 {
     alpha(Color32::from_rgb(0x78, 0x78, 0x80), 0x3D)
@@ -220,11 +229,32 @@ pub enum Icon {
     Queue,
     Up,
     Down,
+    Right,
+    UpDown,
+    Clock,
+    Chart,
+    Sparkle,
+    Folder,
+    FolderPlus,
+    Person,
+    Globe,
+    Contrast,
+    Moon,
+    Speaker,
+    Equalizer,
+    Drive,
+    Trash,
+    Upload,
+    Mini,
+    Info,
+    Refresh,
+    Share,
+    Grip,
 }
 
 impl Icon {
     #[cfg(test)]
-    const ALL: [Icon; 26] = [
+    const ALL: [Icon; 47] = [
         Icon::Back,
         Icon::Check,
         Icon::Close,
@@ -251,6 +281,27 @@ impl Icon {
         Icon::Queue,
         Icon::Up,
         Icon::Down,
+        Icon::Right,
+        Icon::UpDown,
+        Icon::Clock,
+        Icon::Chart,
+        Icon::Sparkle,
+        Icon::Folder,
+        Icon::FolderPlus,
+        Icon::Person,
+        Icon::Globe,
+        Icon::Contrast,
+        Icon::Moon,
+        Icon::Speaker,
+        Icon::Equalizer,
+        Icon::Drive,
+        Icon::Trash,
+        Icon::Upload,
+        Icon::Mini,
+        Icon::Info,
+        Icon::Refresh,
+        Icon::Share,
+        Icon::Grip,
     ];
 
     /// Telefondaki simgenin 24×24 birimlik SVG yolu.
@@ -282,6 +333,27 @@ impl Icon {
             Icon::Queue => "M15,6H3v2h12V6zM15,10H3v2h12V10zM3,16h8v-2H3V16zM17,6v8.18C16.69,14.07 16.35,14 16,14c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3V8h3V6H17z",
             Icon::Up => "M7.41,15.41L12,10.83l4.59,4.58L18,14l-6,-6 -6,6z",
             Icon::Down => "M7.41,8.59L12,13.17l4.59,-4.58L18,10l-6,6 -6,-6z",
+            Icon::Right => "M8.59,16.59L13.17,12 8.59,7.41 10,6l6,6 -6,6z",
+            Icon::UpDown => "M12,5.83L15.17,9l1.41,-1.41L12,3 7.41,7.59 8.83,9 12,5.83zM12,18.17L8.83,15l-1.41,1.41L12,21l4.59,-4.59L15.17,15 12,18.17z",
+            Icon::Clock => "M11.99,2C6.47,2 2,6.48 2,12s4.47,10 9.99,10C17.52,22 22,17.52 22,12S17.52,2 11.99,2zM12,20c-4.42,0 -8,-3.58 -8,-8s3.58,-8 8,-8 8,3.58 8,8 -3.58,8 -8,8zM12.5,7H11v6l5.25,3.15 0.75,-1.23 -4.5,-2.67z",
+            Icon::Chart => "M5,9.2h3V19H5V9.2zM10.6,5h2.8v14h-2.8V5zM16.2,13H19v6h-2.8V13z",
+            Icon::Sparkle => "M12,3C12.9,8.2 15.8,11.1 21,12C15.8,12.9 12.9,15.8 12,21C11.1,15.8 8.2,12.9 3,12C8.2,11.1 11.1,8.2 12,3z",
+            Icon::Folder => "M10,4H4C2.9,4 2,4.9 2,6v12c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V8c0,-1.1 -0.9,-2 -2,-2h-8L10,4z",
+            Icon::FolderPlus => "M20,6h-8l-2,-2H4C2.9,4 2,4.9 2,6v12c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V8C22,6.9 21.1,6 20,6zM19,14h-3v3h-2v-3h-3v-2h3V9h2v3h3V14z",
+            Icon::Person => "M12,12c2.21,0 4,-1.79 4,-4s-1.79,-4 -4,-4 -4,1.79 -4,4 1.79,4 4,4zM12,14c-2.67,0 -8,1.34 -8,4v2h16v-2c0,-2.66 -5.33,-4 -8,-4z",
+            Icon::Globe => "M11.99,2C6.47,2 2,6.48 2,12s4.47,10 9.99,10C17.52,22 22,17.52 22,12S17.52,2 11.99,2zM18.92,8h-2.95c-0.32,-1.25 -0.78,-2.45 -1.38,-3.56 1.84,0.63 3.37,1.91 4.33,3.56zM12,4.04c0.83,1.2 1.48,2.53 1.91,3.96h-3.82c0.43,-1.43 1.08,-2.76 1.91,-3.96zM4.26,14C4.1,13.36 4,12.69 4,12s0.1,-1.36 0.26,-2h3.38c-0.08,0.66 -0.14,1.32 -0.14,2 0,0.68 0.06,1.34 0.14,2L4.26,14zM5.08,16h2.95c0.32,1.25 0.78,2.45 1.38,3.56 -1.84,-0.63 -3.37,-1.9 -4.33,-3.56zM8.03,8L5.08,8c0.96,-1.66 2.49,-2.93 4.33,-3.56C8.81,5.55 8.35,6.75 8.03,8zM12,19.96c-0.83,-1.2 -1.48,-2.53 -1.91,-3.96h3.82c-0.43,1.43 -1.08,2.76 -1.91,3.96zM14.34,14L9.66,14c-0.09,-0.66 -0.16,-1.32 -0.16,-2 0,-0.68 0.07,-1.35 0.16,-2h4.68c0.09,0.65 0.16,1.32 0.16,2 0,0.68 -0.07,1.34 -0.16,2zM14.59,19.56c0.6,-1.11 1.06,-2.31 1.38,-3.56h2.95c-0.96,1.65 -2.49,2.93 -4.33,3.56zM16.36,14c0.08,-0.66 0.14,-1.32 0.14,-2 0,-0.68 -0.06,-1.34 -0.14,-2h3.38c0.16,0.64 0.26,1.31 0.26,2s-0.1,1.36 -0.26,2h-3.38z",
+            Icon::Contrast => "M12,22c5.52,0 10,-4.48 10,-10S17.52,2 12,2 2,6.48 2,12s4.48,10 10,10zM13,4.07c3.94,0.49 7,3.85 7,7.93s-3.05,7.44 -7,7.93V4.07z",
+            Icon::Moon => "M12,3c-4.97,0 -9,4.03 -9,9s4.03,9 9,9 9,-4.03 9,-9c0,-0.46 -0.04,-0.92 -0.1,-1.36 -0.98,1.37 -2.58,2.26 -4.4,2.26 -2.98,0 -5.4,-2.42 -5.4,-5.4 0,-1.81 0.89,-3.42 2.26,-4.4C12.92,3.04 12.46,3 12,3z",
+            Icon::Speaker => "M17,2H7C5.9,2 5,2.9 5,4v16c0,1.1 0.9,1.99 2,1.99L17,22c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM12,4c1.1,0 2,0.9 2,2s-0.9,2 -2,2c-1.11,0 -2,-0.9 -2,-2s0.89,-2 2,-2zM12,20c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5zM12,12c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3 -1.34,-3 -3,-3z",
+            Icon::Equalizer => "M10,20h4V4h-4v16zM4,20h4v-8H4v8zM16,9v11h4V9h-4z",
+            Icon::Drive => "M2,20h20v-4H2v4zM4,17h2v2H4v-2zM2,4v4h20V4H2zM6,7H4V5h2v2zM2,14h20v-4H2v4zM4,11h2v2H4v-2z",
+            Icon::Trash => "M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z",
+            Icon::Upload => "M5,20h14v-2H5v2zM5,10h4v6h6v-6h4l-7,-7 -7,7z",
+            Icon::Mini => "M19,7h-8v6h8V7zM21,3H3c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,1.98 2,1.98h18c1.1,0 2,-0.88 2,-1.98V5c0,-1.1 -0.9,-2 -2,-2zM21,19.01H3V4.98h18v14.03z",
+            Icon::Info => "M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM13,17h-2v-6h2v6zM13,9h-2V7h2v2z",
+            Icon::Refresh => "M17.65,6.35C16.2,4.9 14.21,4 12,4c-4.42,0 -7.99,3.58 -7.99,8s3.57,8 7.99,8c3.73,0 6.84,-2.55 7.73,-6h-2.08c-0.82,2.33 -3.04,4 -5.65,4 -3.31,0 -6,-2.69 -6,-6s2.69,-6 6,-6c1.66,0 3.14,0.69 4.22,1.78L13,11h7V4l-2.35,2.35z",
+            Icon::Share => "M16,5l-1.42,1.42 -1.59,-1.59V16h-1.98V4.83L9.42,6.42 8,5l4,-4 4,4zM20,10v11c0,1.1 -0.9,2 -2,2H6c-1.11,0 -2,-0.9 -2,-2V10c0,-1.11 0.89,-2 2,-2h3v2H6v11h12V10h-3V8h3c1.1,0 2,0.89 2,2z",
+            Icon::Grip => "M20,9H4v2h16V9zM4,15h16v-2H4v2z",
         }
     }
 }
@@ -431,6 +503,7 @@ fn rasterize(path: &str, size: usize) -> Vec<f32> {
 struct Textures {
     icons: HashMap<(Icon, usize), TextureHandle>,
     gradients: HashMap<u16, TextureHandle>,
+    shades: HashMap<Color32, TextureHandle>,
     logo: Option<TextureHandle>,
 }
 
@@ -532,6 +605,24 @@ fn gradient(ui: &Ui, seed: &str) -> egui::TextureId {
     })
 }
 
+/// Üstü hafifçe açık, altı rengin kendisi olan yuvarlak köşeli kare.
+pub fn shaded_rect(ui: &Ui, rect: Rect, rounding: f32, color: Color32) {
+    let id = TEXTURES.with_borrow_mut(|cache| {
+        cache
+            .shades
+            .entry(color)
+            .or_insert_with(|| {
+                const N: usize = 16;
+                let light = crate::theme::mix(color, WHITE, 0.22);
+                let pixels = (0..N * N).map(|i| crate::theme::mix(light, color, (i / N) as f32 / (N - 1) as f32)).collect();
+                let image = ColorImage { size: [N, N], pixels };
+                ui.ctx().load_texture(format!("shade:{color:?}"), image, TextureOptions::LINEAR)
+            })
+            .id()
+    });
+    image(ui, id, vec2(1.0, 1.0), rect, rounding.into());
+}
+
 /// Resmi, oranını bozmadan ortasından kırparak köşeleri yuvarlak çizer.
 fn image(ui: &Ui, id: egui::TextureId, size: egui::Vec2, rect: Rect, rounding: Rounding) {
     let wide = (size.x / size.y.max(1.0)) / (rect.width() / rect.height().max(1.0));
@@ -631,6 +722,15 @@ pub fn tinted_button(ui: &Ui, id: Id, rect: Rect, which: Icon, label: &str, enab
     let x = r.center().x - (22.0 + 6.0 + galley.size().x) / 2.0;
     icon(ui, which, pos2(x + 11.0, r.center().y), 22.0, color);
     ui.painter().galley(pos2(x + 28.0, r.center().y - galley.size().y / 2.0), galley, color);
+    response.clicked()
+}
+
+/// Her zeminde okunan dolu düğme.
+pub fn solid_button(ui: &Ui, id: Id, rect: Rect, label: &str) -> bool {
+    let response = tap(ui, id, rect);
+    let r = scaled(rect, bounce(ui, &response, 0.96));
+    ui.painter().rect_filled(r, 12.0, if response.hovered() { TAB } else { ELEVATED2 });
+    text(ui, r.center(), Align2::CENTER_CENTER, label, 17.0, Weight::Semi, WHITE, rect.width() - 20.0);
     response.clicked()
 }
 

@@ -63,6 +63,55 @@ pub enum ListOp {
     /// Satırı listede `index` sırasına taşır.
     Move { id: String, entry: String, index: usize },
     Delete { id: String },
+    /// Listenin kapağını değiştirir (JPEG) ya da kaldırır.
+    SetCover { id: String, jpeg: Vec<u8> },
+    RemoveCover { id: String },
+}
+
+/// Sunucuya ulaşılamazsa bekletilip bağlanınca gönderilen değişiklik.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Pending {
+    /// Parça, albüm ya da sanatçı favorisi.
+    Favorite { item: String, on: bool },
+    /// Çevrimdışıyken biten dinleme; `at` Unix saniyesidir.
+    Played { item: String, at: u64 },
+}
+
+/// Bekleyen bir değişikliği göndermenin sonucu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    Done,
+    /// Sunucu kalıcı olarak reddetti (ör. parça silinmiş); bir daha denenmez.
+    Dropped,
+    /// Sunucuda geçici hata; sonraki değişiklikler yine denenir.
+    Later,
+    /// Sunucuya ulaşılamıyor ya da oturum kapanmış; kalanlar da bekler.
+    Offline,
+}
+
+/// Yanıt kodunun anlamı; 0 sunucuya hiç ulaşılamadığını gösterir.
+fn delivery(code: u16) -> Delivery {
+    match code {
+        200..=299 => Delivery::Done,
+        0 | 401 => Delivery::Offline,
+        408 | 429 | 500.. => Delivery::Later,
+        _ => Delivery::Dropped,
+    }
+}
+
+/// Sunucudaki albüm ve sanatçı favorileri.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Loved {
+    pub albums: Vec<String>,
+    /// Bütün sanatçılar; favorilemek için kimlikleri gerekir.
+    pub artists: Vec<ServerArtist>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerArtist {
+    pub id: String,
+    pub name: String,
+    pub favorite: bool,
 }
 
 /// Sunucuya bildirilen çalma olayı; konumlar saniyedir.
@@ -89,6 +138,33 @@ pub fn parse_iso_time(text: &str) -> Option<u64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second).ok()
+}
+
+/// Unix saniyesi → "2024-05-01T12:34:56Z".
+pub fn iso_time(secs: u64) -> String {
+    let (days, rest) = ((secs / 86_400) as i64, secs % 86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest / 60 % 60, rest % 60)
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().fold(0u32, |n, b| n << 8 | *b as u32) << (8 * (3 - chunk.len()));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { SET[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
 }
 
 /// Kullanıcının yazdığı adresi düzeltir: şema yoksa `http://` eklenir.
@@ -281,6 +357,18 @@ impl Connection {
                 .call()
                 .map(|_| None)
                 .map_err(describe),
+            // Jellyfin görseli base64 metni olarak bekler.
+            ListOp::SetCover { id, jpeg } => self
+                .request("POST", &format!("/Items/{id}/Images/Primary"), API_TIMEOUT)?
+                .set("Content-Type", "image/jpeg")
+                .send_string(&base64(jpeg))
+                .map(|_| None)
+                .map_err(describe),
+            ListOp::RemoveCover { id } => self
+                .request("DELETE", &format!("/Items/{id}/Images/Primary"), API_TIMEOUT)?
+                .call()
+                .map(|_| None)
+                .map_err(describe),
         }
     }
 
@@ -320,23 +408,58 @@ impl Connection {
         result
     }
 
-    /// Parçayı sunucuda favori yapar ya da favoriden çıkarır.
-    pub fn set_favorite(&self, item: &str, on: bool) -> Result<(), String> {
-        let method = if on { "POST" } else { "DELETE" };
-        // 10.9 ve sonrası; eski sunucular kullanıcı kimliğini yolda bekler.
-        let modern = self
-            .request(method, &format!("/UserFavoriteItems/{item}"), API_TIMEOUT)?
-            .query("userId", &self.user_id)
-            .call();
-        match modern {
-            Ok(_) => Ok(()),
-            Err(ureq::Error::Status(404 | 405, _)) => self
-                .request(method, &format!("/Users/{}/FavoriteItems/{item}", self.user_id), API_TIMEOUT)?
-                .call()
-                .map(|_| ())
-                .map_err(describe),
-            Err(e) => Err(describe(e)),
+    /// İsteği gönderip yalnızca yanıt kodunu döndürür; ulaşılamadıysa 0.
+    fn status(&self, method: &str, path: &str, query: &[(&str, &str)]) -> u16 {
+        let Ok(mut request) = self.request(method, path, API_TIMEOUT) else { return 0 };
+        for (key, value) in query {
+            request = request.query(key, value);
         }
+        match request.call() {
+            Ok(response) => response.status(),
+            Err(ureq::Error::Status(code, _)) => code,
+            Err(ureq::Error::Transport(_)) => 0,
+        }
+    }
+
+    /// Bekleyen değişikliği sunucuya yazar: favori ya da çevrimdışı dinleme.
+    pub fn deliver(&self, pending: &Pending) -> Delivery {
+        let user = &self.user_id;
+        // 10.9 ve sonrası; eski sunucular kullanıcı kimliğini yolda bekler.
+        let code = match pending {
+            Pending::Favorite { item, on } => {
+                let method = if *on { "POST" } else { "DELETE" };
+                match self.status(method, &format!("/UserFavoriteItems/{item}"), &[("userId", user)]) {
+                    404 | 405 => self.status(method, &format!("/Users/{user}/FavoriteItems/{item}"), &[]),
+                    code => code,
+                }
+            }
+            Pending::Played { item, at } => {
+                let at = iso_time(*at);
+                match self.status("POST", &format!("/UserPlayedItems/{item}"), &[("userId", user), ("datePlayed", &at)]) {
+                    404 | 405 => self.status("POST", &format!("/Users/{user}/PlayedItems/{item}"), &[("datePlayed", &at)]),
+                    code => code,
+                }
+            }
+        };
+        delivery(code)
+    }
+
+    /// Favori albümler ve sanatçı kayıtları.
+    pub fn loved(&self) -> Result<Loved, String> {
+        let user = ("userId", self.user_id.as_str());
+        let albums = self.get("/Items", &[user, ("includeItemTypes", "MusicAlbum"), ("recursive", "true"), ("filters", "IsFavorite")])?;
+        Ok(parse_loved(&albums, &self.get("/Artists", &[user])?))
+    }
+
+    /// Parçanın sunucudaki sözleri, LRC metni olarak; yoksa `Ok(None)`.
+    pub fn lyrics(&self, item: &str) -> Result<Option<String>, String> {
+        let response = match self.request("GET", &format!("/Audio/{item}/Lyrics"), API_TIMEOUT)?.call() {
+            Ok(response) => response,
+            Err(ureq::Error::Status(404, _)) => return Ok(None),
+            Err(e) => return Err(describe(e)),
+        };
+        let text = response.into_string().map_err(|_| bad_response())?;
+        Ok(lyrics_text(&serde_json::from_str(&text).map_err(|_| bad_response())?))
     }
 
     /// Dinlemeyi sunucuya bildirir: çalma sayısı ve "son çalınan" bilgisi
@@ -374,6 +497,34 @@ impl Connection {
             Err(e) => Err(describe(e)),
         }
     }
+}
+
+fn parse_loved(albums: &Value, artists: &Value) -> Loved {
+    let items = |value: &Value| value["Items"].as_array().cloned().unwrap_or_default();
+    let favorite = |item: &Value| item["UserData"]["IsFavorite"].as_bool().unwrap_or(false);
+    let id = |item: &Value| item["Id"].as_str().map(str::to_string);
+    Loved {
+        albums: items(albums).iter().filter(|a| favorite(a)).filter_map(id).collect(),
+        artists: items(artists)
+            .iter()
+            .filter_map(|a| Some(ServerArtist { id: id(a)?, name: a["Name"].as_str()?.to_string(), favorite: favorite(a) }))
+            .collect(),
+    }
+}
+
+/// Sunucunun söz yanıtını LRC'ye çevirir; zamanı olmayan satırlar düz yazılır.
+fn lyrics_text(value: &Value) -> Option<String> {
+    let mut out = String::new();
+    for line in value["Lyrics"].as_array()? {
+        if let Some(ticks) = line["Start"].as_u64() {
+            let cs = ticks / 100_000;
+            out += &format!("[{:02}:{:02}.{:02}]", cs / 6000, cs / 100 % 60, cs % 100);
+        }
+        out += line["Text"].as_str().unwrap_or_default().trim();
+        out.push('\n');
+    }
+    // Yalnızca zaman damgası ya da boşluk varsa söz yok sayılır.
+    out.chars().any(char::is_alphabetic).then_some(out)
 }
 
 fn parse_entries(value: &Value) -> Vec<ListEntry> {
@@ -547,6 +698,43 @@ mod tests {
         let remote = track.remote.unwrap();
         assert_eq!((track.disc_no, track.added), (Some(2), 1_709_210_096));
         assert_eq!((remote.favorite, remote.plays, remote.last_played), (true, 9, 60));
+    }
+
+    #[test]
+    fn times_are_written_as_they_are_read() {
+        for secs in [0, 951_868_800, 1_709_210_096, 1_735_689_599] {
+            assert_eq!(parse_iso_time(&iso_time(secs)), Some(secs));
+        }
+        assert_eq!(iso_time(1_709_210_096), "2024-02-29T12:34:56Z");
+    }
+
+    #[test]
+    fn covers_are_encoded_as_base64() {
+        assert_eq!(["", "M", "Ma", "Man", "Many"].map(|t| base64(t.as_bytes())), ["", "TQ==", "TWE=", "TWFu", "TWFueQ=="]);
+    }
+
+    #[test]
+    fn rejected_changes_are_dropped_and_the_rest_wait() {
+        let all = [200, 204, 0, 401, 503, 429, 404, 400].map(delivery);
+        use Delivery::*;
+        assert_eq!(all, [Done, Done, Offline, Offline, Later, Later, Dropped, Dropped]);
+    }
+
+    #[test]
+    fn server_lyrics_become_lrc() {
+        let timed = json!({ "Lyrics": [{ "Text": "Bir ses", "Start": 25_000_000u64 }, { "Text": "", "Start": 612_300_000u64 }] });
+        assert_eq!(lyrics_text(&timed).as_deref(), Some("[00:02.50]Bir ses\n[01:01.23]\n"));
+        assert_eq!(lyrics_text(&json!({ "Lyrics": [{ "Text": "Düz" }] })).as_deref(), Some("Düz\n"));
+        assert_eq!(lyrics_text(&json!({ "Lyrics": [] })), None);
+    }
+
+    #[test]
+    fn favourite_albums_and_artists_are_read() {
+        let albums = json!({ "Items": [{ "Id": "a1", "UserData": { "IsFavorite": true } }, { "Id": "a2", "UserData": { "IsFavorite": false } }] });
+        let artists = json!({ "Items": [{ "Id": "r1", "Name": "Ada Öz", "UserData": { "IsFavorite": true } }, { "Id": "r2", "Name": "Efe" }] });
+        let loved = parse_loved(&albums, &artists);
+        assert_eq!(loved.albums, ["a1"]);
+        assert_eq!(loved.artists.iter().map(|a| (a.name.as_str(), a.favorite)).collect::<Vec<_>>(), [("Ada Öz", true), ("Efe", false)]);
     }
 
     #[test]

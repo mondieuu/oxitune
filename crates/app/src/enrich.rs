@@ -134,7 +134,7 @@ fn process(data_dir: &Path, mut track: Track, last_search: &mut Option<Instant>)
     }
 
     if load_lyrics(data_dir, &track.path).is_none() {
-        match Lyrics::fetch_online_text(&track) {
+        match find_lyrics(&track) {
             Ok(Some(text)) => {
                 result.lyrics_saved = write_cache(&lyrics_cache_path(data_dir, &track.path), text.as_bytes())
             }
@@ -217,6 +217,32 @@ pub fn load_bio(data_dir: &Path, artist: &str) -> Option<(String, String)> {
 
 pub fn save_bio(data_dir: &Path, artist: &str, source: &str, text: &str) {
     write_cache(&bio_cache_path(data_dir, artist), format!("{source}\n{text}").as_bytes());
+}
+
+/// Parçanın sözünü arar: önce kullanıcının kendi sunucusunda, sonra lrclib.net'te.
+pub fn find_lyrics(track: &Track) -> Result<Option<String>, String> {
+    if let Some(text) = server_lyrics(track) {
+        return Ok(Some(text));
+    }
+    Lyrics::fetch_online_text(track)
+}
+
+fn server_lyrics(track: &Track) -> Option<String> {
+    let remote = track.remote.as_ref()?;
+    let connection = lock(&SERVER).clone()?;
+    connection.lyrics(&remote.id).ok()?
+}
+
+/// İndirilen parçanın sözünü de saklar ki çevrimdışıyken görünsün.
+/// `online`: sunucuda yoksa lrclib.net'te de aransın mı?
+pub fn keep_lyrics(data_dir: &Path, track: &Track, online: bool) {
+    if load_lyrics(data_dir, &track.path).is_some() {
+        return;
+    }
+    let found = if online { find_lyrics(track).ok().flatten() } else { server_lyrics(track) };
+    if let Some(text) = found {
+        save_lyrics(data_dir, &track.path, &text);
+    }
 }
 
 /// Çevrimiçi bulunan sözü önbelleğe yazar (elle arama için).
