@@ -11,6 +11,7 @@ struct OxituneApp: App {
         WindowGroup {
             OxituneRoot()
                 .environment(vm)
+                .dismissesKeyboardOnTap()
                 .preferredColorScheme(vm.theme == .system ? nil : (vm.theme == .light ? .light : .dark))
                 .tint(Palette.accent)
         }

@@ -38,24 +38,41 @@ private struct HomeTab: View {
 
     var body: some View {
         let searching = selected && !vm.query.isBlank
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                header(searching: searching)
-                if searching {
-                    results
-                } else {
-                    switch tab {
-                    case .albums: grid(vm.albums) { vm.api.coverUrl($0.id) }
-                    case .artists: grid(vm.artists) { _ in nil }
-                    case .genres: grid(vm.genres) { _ in nil }
-                    case .songs: songs
-                    case .playlists: playlists
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+                    title.id("top")
+                    Section {
+                        if searching {
+                            results
+                        } else {
+                            TabBar(selected: vm.tab) { vm.tab = $0 }.padding(.bottom, 18)
+                            switch tab {
+                            case .albums: grid(vm.albums) { vm.api.coverUrl($0.id) }
+                            case .artists: grid(vm.artists) { _ in nil }
+                            case .genres: grid(vm.genres) { _ in nil }
+                            case .songs: songs
+                            case .playlists: playlists
+                            }
+                        }
+                    } header: {
+                        // Aşağı kaydırınca üstte asılı kalır.
+                        SearchField(value: selected ? vm.query : "", hint: S.searchAllHint) { vm.onQueryChange($0) }
+                            .padding(.top, 4)
+                            .padding(.bottom, 14)
+                            .background(Palette.bg.padding(.horizontal, -20))
                     }
                 }
+                .padding(.horizontal, 20)
+                .padding(.bottom, bottomPad)
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, bottomPad)
+            .onChange(of: searching) { _, now in
+                // Listenin ortasında aramaya başlanınca sonuçlar baştan görünsün.
+                if now { proxy.scrollTo("top", anchor: .top) }
+            }
         }
+        // Asılı arama çubuğunun üstünden, saatin arkasından liste görünmesin.
+        .overlay(alignment: .top) { Color.clear.frame(height: 0).background(Palette.bg, ignoresSafeAreaEdges: .top) }
         .scrollDismissesKeyboard(.immediately)
         .refreshable { await vm.refreshNow() }
         .onChange(of: vm.openId) { _, id in
@@ -72,7 +89,7 @@ private struct HomeTab: View {
         }
     }
 
-    private func header(searching: Bool) -> some View {
+    private var title: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .bottom) {
                 Text(S.myMusic).largeTitle()
@@ -89,15 +106,9 @@ private struct HomeTab: View {
                 .padding(.bottom, 4)
             }
             .padding(.top, 36)
-            .padding(.bottom, 10)
+            .padding(.bottom, 6)
             if vm.offline.isOffline {
-                Text(S.offlineBanner).font(.oxi(13, weight: .medium)).foregroundStyle(Palette.accent).padding(.bottom, 10)
-            }
-            SearchField(value: selected ? vm.query : "", hint: S.searchAllHint) { vm.onQueryChange($0) }
-            Spacer().frame(height: 14)
-            if !searching {
-                TabBar(selected: vm.tab) { vm.tab = $0 }
-                Spacer().frame(height: 18)
+                Text(S.offlineBanner).font(.oxi(13, weight: .medium)).foregroundStyle(Palette.accent).padding(.bottom, 6)
             }
         }
     }
@@ -107,21 +118,19 @@ private struct HomeTab: View {
     }
 
     private func rows(_ list: [Track]) -> some View {
-        LazyVStack(spacing: 0) {
-            ForEach(Array(list.enumerated()), id: \.element.id) { i, track in
-                TrackRow(
-                    index: i,
-                    track: track,
-                    subtitle: subtitle(track),
-                    playing: vm.currentId == track.id,
-                    animate: vm.isPlaying,
-                    showDivider: i > 0,
-                    coverUrl: .some(vm.api.coverUrl(track.imageId, size: 160)),
-                    downloaded: vm.offline.done.contains(track.id),
-                    onMore: vm.offline.isOffline ? nil : { onMore(track) },
-                    onClick: { vm.play(list, i) }
-                )
-            }
+        ForEach(Array(list.enumerated()), id: \.element.id) { i, track in
+            TrackRow(
+                index: i,
+                track: track,
+                subtitle: subtitle(track),
+                playing: vm.currentId == track.id,
+                animate: vm.isPlaying,
+                showDivider: i > 0,
+                coverUrl: .some(vm.api.coverUrl(track.imageId, size: 160)),
+                downloaded: vm.offline.done.contains(track.id),
+                onMore: vm.offline.isOffline ? nil : { onMore(track) },
+                onClick: { vm.play(list, i) }
+            )
         }
     }
 
@@ -212,7 +221,7 @@ private struct HomeTab: View {
                 PlaylistCard(playlist: list, coverUrl: nil, symbol: Self.symbol(list)) { vm.openPlaylist(list) }
             }
         }
-        if vm.playlists.isEmpty && vm.homeLoaded && (vm.homeError != nil || vm.offline.isOffline) {
+        if vm.playlists.isEmpty && vm.homeLoaded && (vm.homeError != nil || (vm.offline.isOffline && vm.smartLists.isEmpty)) {
             VStack(spacing: 0) {
                 EmptyText(vm.homeError ?? (vm.offline.isOffline ? S.offlineEmpty : S.noPlaylists))
                 if vm.homeError != nil {
@@ -312,9 +321,9 @@ struct DetailScreen: View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    BackButton(title: S.tab(vm.tab)) { vm.closePlaylist() }.offset(x: -4)
+                    BackButton(title: vm.trail.last.map(S.title) ?? S.tab(vm.tab)) { vm.closePlaylist() }.offset(x: -4)
                     Spacer()
-                    if let header, let tracks, header.kind != .smart { DownloadButton(list: header, tracks: tracks) }
+                    if let header, let tracks { DownloadButton(list: header, tracks: tracks) }
                     if header?.kind != .album, tracks?.isEmpty == false {
                         NavIcon(icon: "magnifyingglass", label: S.search) {
                             if searching { stopSearch() } else { searching = true }
@@ -350,6 +359,7 @@ struct DetailScreen: View {
                 // Aramada kapak gizlenir; sonuçlar klavyenin üstünde kalsın.
                 if let header, !searching {
                     hero(header, tracks: tracks, shown: shown, isPlaylist: isPlaylist)
+                    if header.kind == .artist { albumShelf }
                 }
 
                 if let tracks, let shown {
@@ -427,6 +437,31 @@ struct DetailScreen: View {
             }
         } message: {
             Text(S.deleteWarning)
+        }
+    }
+
+    /// Sanatçının albümleri; yana kaydırılır.
+    @ViewBuilder private var albumShelf: some View {
+        let albums = vm.artistAlbums
+        if !albums.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(S.albumsHeader).font(.oxi(20, weight: .bold)).foregroundStyle(Palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(albums) { album in
+                            PlaylistCard(playlist: album, coverUrl: vm.api.coverUrl(album.id)) { vm.openAlbum(album) }
+                                .frame(width: 140)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+                .padding(.horizontal, -20)
+                Text(S.songsHeader).font(.oxi(20, weight: .bold)).foregroundStyle(Palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 8)
         }
     }
 

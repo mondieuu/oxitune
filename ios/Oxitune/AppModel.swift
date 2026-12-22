@@ -39,7 +39,19 @@ final class AppModel {
     private(set) var artists: [Playlist] = []
     private(set) var favorites: Set<String> = []
     /// Hazır listeler yalnızca sunucu varken görünür.
-    var smartLists: [Playlist] { offline.isOffline ? [] : Smart.allCases.map(\.playlist) }
+    /// Çevrimdışıyken yalnızca telefonda parçası olan hazır listeler.
+    var smartLists: [Playlist] {
+        let all = Smart.allCases.map(\.playlist)
+        return offline.isOffline ? all.filter { !offlineTracks($0).isEmpty } : all
+    }
+
+    /// Listenin telefondaki parçaları. Favoriler, listesi indirilmemiş olsa da inmiş bütün favorileri gösterir.
+    private func offlineTracks(_ list: Playlist) -> [Track] {
+        let saved = offline.tracksOf(list)
+        guard Smart(list) == .favorites else { return saved }
+        let ids = Set(saved.map(\.id))
+        return saved.filter { favorites.contains($0.id) } + offline.songs().filter { favorites.contains($0.id) && !ids.contains($0.id) }
+    }
     private(set) var theme: Theme
     private(set) var streamQuality: Quality
     private(set) var normalize: Bool
@@ -59,6 +71,7 @@ final class AppModel {
     private(set) var homeError: String?
     private(set) var homeLoaded = false
     private(set) var openId: String?
+    private(set) var trail: [Playlist] = [] // geri dönülecek sayfalar (sanatçı → albüm)
     private(set) var header: Playlist?
     private(set) var tracks: [Track]? // nil = yükleniyor
     private(set) var query = ""
@@ -181,7 +194,7 @@ final class AppModel {
         homeLoaded = true
         onQueryChange(query)
         guard let open = header, open.id == openId else { return }
-        if let here = (playlists + albums + genres).first(where: { $0.id == open.id }) ?? offline.saved(open.id)?.list {
+        if let here = (playlists + albums + genres + artists + smartLists).first(where: { $0.id == open.id }) ?? offline.saved(open.id)?.list {
             openPlaylist(here)
         } else {
             openId = nil
@@ -248,13 +261,25 @@ final class AppModel {
             case .album: found = albums.first { $0.id == saved.list.id }
             case .genre: found = genres.first { $0.id == saved.list.id }
             case .artist: found = artists.first { $0.id == saved.list.id }
-            case .smart: found = nil
+            case .smart: found = Smart(saved.list)?.playlist
             }
             guard let list = found else { continue }
             let content = list.isLocal ? localTracks(list) : try await api.tracks(list)
             // Boş yanıt büyük ihtimalle süren bir taramadır; indirilenleri silme.
-            if !content.isEmpty && offline.saved(list.id) != nil { offline.save(list, content, saved.quality) }
+            // Favoriler ise gerçekten boşaltılmış olabilir.
+            let emptied = Smart(list) == .favorites && favorites.isEmpty && !songs.isEmpty
+            if (!content.isEmpty || emptied) && offline.saved(list.id) != nil { offline.save(list, content, saved.quality) }
         }
+        offline.startIfNeeded()
+    }
+
+    /// Favori değişince indirilmiş Favoriler listesi de hemen güncellenir.
+    private func syncFavorites() async {
+        let list = Smart.favorites.playlist
+        guard offline.saved(list.id) != nil, let content = try? await api.tracks(list) else { return }
+        // Yanıt beklenirken indirme kaldırılmış olabilir.
+        guard let saved = offline.saved(list.id), !content.isEmpty || favorites.isEmpty else { return }
+        offline.save(list, content, saved.quality)
         offline.startIfNeeded()
     }
 
@@ -506,6 +531,7 @@ final class AppModel {
             if on { favorites.insert(track.id) } else { favorites.remove(track.id) }
             prefs.favoriteIds = Array(favorites)
             outbox.favorite(track.id, on)
+            if let open = header, open.id == openId, Smart(open) == .favorites { loadPlaylist(open) }
             return toast(on ? S.favoriteAddedLater : S.favoriteRemovedLater)
         }
         // Önce ekranda değişir; sunucu reddederse geri alınır.
@@ -516,6 +542,7 @@ final class AppModel {
                 prefs.favoriteIds = Array(favorites)
                 toast(on ? S.favoriteAdded : S.favoriteRemoved)
                 if let open = header, open.id == openId, Smart(open) == .favorites { loadPlaylist(open) }
+                await syncFavorites()
             } catch let e as ApiError {
                 if on { favorites.remove(track.id) } else { favorites.insert(track.id) }
                 if let message = handle(e) { toast(message) }
@@ -548,6 +575,7 @@ final class AppModel {
         nowOpen = false
         settingsOpen = false
         tab = .artists
+        trail = []
         openPlaylist(artist)
     }
 
@@ -626,6 +654,7 @@ final class AppModel {
     }
 
     func openPlaylist(_ playlist: Playlist) {
+        if openId == nil { trail = [] }
         header = playlist
         openId = playlist.id
         sort = prefs.sortOf(playlist.id)
@@ -642,7 +671,7 @@ final class AppModel {
         Task {
             do {
                 let local = offline.isOffline || playlist.id == Offline.singlesId
-                let list = local ? offline.tracksOf(playlist) : try await api.tracks(playlist)
+                let list = local ? offlineTracks(playlist) : try await api.tracks(playlist)
                 if openId == id {
                     var copy = playlist
                     copy.trackCount = list.count
@@ -663,9 +692,27 @@ final class AppModel {
         }
     }
 
+    /// Sanatçı sayfasından albüm açar; geri dönünce yine sanatçı görünür.
+    func openAlbum(_ album: Playlist) {
+        let from = openId == nil ? nil : header
+        openPlaylist(album)
+        if let from { trail.append(from) }
+    }
+
+    /// Açık sanatçının albümleri; başkalarının albümünde yer aldıkları da sayılır.
+    var artistAlbums: [Playlist] {
+        guard let header, header.kind == .artist, let tracks else { return [] }
+        let ids = Set(tracks.map(\.albumId))
+        return albums.filter { ids.contains($0.id) || $0.artist == header.title }
+    }
+
     func closePlaylist() {
-        openId = nil
         adderOpen = false
+        if let previous = trail.popLast() {
+            openPlaylist(previous)
+            return
+        }
+        openId = nil
     }
 
     func chooseSort(_ value: Sort) {

@@ -71,6 +71,7 @@ enum S {
     static var searchAllHint: String { t("Şarkı, albüm, sanatçı, liste ara", "Search songs, albums, artists, playlists") }
     static var reorder: String { t("Sırayı düzenle", "Edit order") }
     static var reorderHint: String { t("Şarkıları sürükleyerek sırala.", "Drag songs to reorder them.") }
+    static var albumsHeader: String { t("Albümler", "Albums") }
     static var songsHeader: String { t("Şarkılar", "Songs") }
     static func kindName(_ kind: Playlist.Kind) -> String {
         switch kind {

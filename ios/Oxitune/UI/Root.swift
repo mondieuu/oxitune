@@ -232,6 +232,7 @@ struct MainScreen: View {
                 if detailOpen {
                     DetailScreen(bottomPad: bottomPad) { menuFor = $0 }
                         .edgeSwipeBack { vm.closePlaylist() }
+                        .id(vm.openId) // sanatçıdan albüme geçince kaydırma ve arama baştan başlasın
                         .accessibilityHidden(vm.settingsOpen || covered)
                         .transition(.move(edge: .trailing))
                         .zIndex(1)
