@@ -168,9 +168,9 @@ impl App {
         ui.painter().rect_filled(rect, egui::Rounding { nw: 24.0, ne: 24.0, sw: 0.0, se: 0.0 }, ELEVATED);
         let (x0, x1, y) = (rect.left() + 20.0, rect.right() - 20.0, rect.top() + 32.0);
         text(ui, pos2(rect.center().x, y), Align2::CENTER_CENTER, tr("Share lyrics", "Sözleri paylaş"), 17.0, Weight::Semi, WHITE, width - 200.0);
-        let cancel = link(ui, Id::new("lines-cancel"), pos2(x0, y), Align2::LEFT_CENTER, tr("Cancel", "Vazgeç"), 17.0, Weight::Regular, ACCENT);
+        let cancel = link(ui, Id::new("lines-cancel"), pos2(x0, y), Align2::LEFT_CENTER, tr("Cancel", "Vazgeç"), 17.0, Weight::Regular, accent());
         let ready = !chosen.is_empty();
-        let color = if ready { ACCENT } else { alpha(ACCENT, 89) };
+        let color = if ready { accent() } else { alpha(accent(), 89) };
         let share = link(ui, Id::new("lines-share"), pos2(x1, y), Align2::RIGHT_CENTER, tr("Share", "Paylaş"), 17.0, Weight::Semi, color);
         let hint = tr("Choose lines to share (up to 6)", "Paylaşılacak satırları seç (en çok 6)");
         text(ui, pos2(x0, y + 26.0), Align2::LEFT_TOP, hint, 13.0, Weight::Regular, secondary(), width - 40.0);
@@ -189,7 +189,7 @@ impl App {
                 text(ui, pos2(x0, cell.center().y), Align2::LEFT_CENTER, line, 17.0, Weight::Regular, WHITE, width - 80.0);
                 let on = chosen.contains(i);
                 if on {
-                    icon(ui, Icon::Check, pos2(x1 - 11.0, cell.center().y), 22.0, ACCENT);
+                    icon(ui, Icon::Check, pos2(x1 - 11.0, cell.center().y), 22.0, accent());
                 }
                 if response.clicked() {
                     if on {

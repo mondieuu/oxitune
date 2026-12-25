@@ -64,11 +64,11 @@ impl App {
         let y = full.top() + 28.0;
         let title = if self.phone.draft.id.is_empty() { tr("New smart playlist", "Yeni akıllı liste") } else { tr("Edit rules", "Kuralları düzenle") };
         text(ui, pos2(full.center().x, y), Align2::CENTER_CENTER, title, 17.0, Weight::Semi, WHITE, width - 180.0);
-        if link(ui, Id::new("rule-cancel"), pos2(x0, y), Align2::LEFT_CENTER, tr("Cancel", "Vazgeç"), 17.0, Weight::Regular, ACCENT) {
+        if link(ui, Id::new("rule-cancel"), pos2(x0, y), Align2::LEFT_CENTER, tr("Cancel", "Vazgeç"), 17.0, Weight::Regular, accent()) {
             self.phone.rule_slide.set(false, ui.ctx());
         }
         let ready = !self.phone.draft.name.trim().is_empty();
-        let color = if ready { ACCENT } else { alpha(ACCENT, 89) };
+        let color = if ready { accent() } else { alpha(accent(), 89) };
         if link(ui, Id::new("rule-save"), pos2(x1, y), Align2::RIGHT_CENTER, tr("Save", "Kaydet"), 17.0, Weight::Semi, color) && ready {
             self.save_rule();
         }
@@ -78,7 +78,7 @@ impl App {
             let width = x1 - x0;
             let mut y = top + 8.0;
             let cell = Rect::from_min_size(pos2(x0, y), vec2(width, ROW));
-            ui.painter().rect_filled(cell, 12.0, ELEVATED);
+            ui.painter().rect_filled(cell, 12.0, elevated());
             let hint = tr("Playlist name", "Liste adı");
             field(ui, Id::new("rule-name"), cell.shrink2(vec2(16.0, 0.0)), &mut self.phone.draft.name, hint, tertiary(), false);
             y = cell.bottom() + 26.0;
@@ -87,7 +87,7 @@ impl App {
             let count = self.phone.draft.rules.len();
             let extra = |rule: &Rule| if rule.field.input() == RuleInput::None { 0.0 } else { 44.0 };
             let height: f32 = self.phone.draft.rules.iter().map(|r| ROW + extra(r)).sum::<f32>() + ROW + if count > 1 { 56.0 } else { 0.0 };
-            ui.painter().rect_filled(Rect::from_min_size(pos2(x0, y), vec2(width, height)), 12.0, ELEVATED);
+            ui.painter().rect_filled(Rect::from_min_size(pos2(x0, y), vec2(width, height)), 12.0, elevated());
             if count > 1 {
                 let bar = Rect::from_min_size(pos2(x0 + 12.0, y + 11.0), vec2(width - 24.0, 34.0));
                 ui.painter().rect_filled(bar, 9.0, fill());
@@ -158,14 +158,14 @@ impl App {
             }
             hairline(ui, x0 + 16.0, x1, y);
             let row = Rect::from_min_size(pos2(x0, y), vec2(width, ROW));
-            icon(ui, Icon::Plus, pos2(x0 + 27.0, row.center().y), 24.0, ACCENT);
-            text(ui, pos2(x0 + 46.0, row.center().y), Align2::LEFT_CENTER, tr("Add rule", "Kural ekle"), 17.0, Weight::Regular, ACCENT, 300.0);
+            icon(ui, Icon::Plus, pos2(x0 + 27.0, row.center().y), 24.0, accent());
+            text(ui, pos2(x0 + 46.0, row.center().y), Align2::LEFT_CENTER, tr("Add rule", "Kural ekle"), 17.0, Weight::Regular, accent(), 300.0);
             if tap(ui, Id::new("rule-add"), row).clicked() {
                 self.phone.draft.rules.push(Rule::default());
             }
             y = row.bottom() + 26.0;
 
-            ui.painter().rect_filled(Rect::from_min_size(pos2(x0, y), vec2(width, ROW * 2.0)), 12.0, ELEVATED);
+            ui.painter().rect_filled(Rect::from_min_size(pos2(x0, y), vec2(width, ROW * 2.0)), 12.0, elevated());
             let (order, limit) = (self.phone.draft.order.label(), limit_text(self.phone.draft.limit));
             for (i, (title, value, what)) in
                 [(tr("Order", "Sıralama"), order, Pick::Order), (tr("Limit", "En fazla"), limit.as_str(), Pick::Limit)].into_iter().enumerate()
@@ -189,7 +189,7 @@ impl App {
             y += height + 34.0;
 
             let row = Rect::from_min_size(pos2(x0, y), vec2(width, ROW));
-            ui.painter().rect_filled(row, 12.0, ELEVATED);
+            ui.painter().rect_filled(row, 12.0, elevated());
             let label = match self.draft_count() {
                 1 => tr("1 song matches", "1 şarkı uyuyor").to_string(),
                 n => trf!("{n} songs match", "{n} şarkı uyuyor"),

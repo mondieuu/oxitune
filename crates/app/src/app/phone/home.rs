@@ -22,6 +22,7 @@ const SECTION: f32 = 26.0;
 enum Tapped {
     Open(View),
     Menu(View),
+    Play(View),
 }
 
 /// Yana kaydırılan şeridin durumu.
@@ -87,7 +88,7 @@ pub(super) fn section_title(ui: &Ui, x0: f32, x1: f32, y: f32, title: &str) -> f
 
 fn smart_look(kind: SmartKind) -> (Icon, Color32) {
     match kind {
-        SmartKind::Favorites => (Icon::Heart, ACCENT),
+        SmartKind::Favorites => (Icon::Heart, accent()),
         SmartKind::MostPlayed => (Icon::Chart, ORANGE),
         SmartKind::RecentlyPlayed => (Icon::Clock, BLUE),
         SmartKind::RecentlyAdded => (Icon::Sparkle, PURPLE),
@@ -111,7 +112,7 @@ impl App {
             let response = tap(ui, Id::new(("phone-chip", tab)), chip);
             let on = self.phone.tab == tab;
             let shape = scaled(chip, bounce(ui, &response, 0.96));
-            ui.painter().rect_filled(shape, H / 2.0, if on { ACCENT } else { fill() });
+            ui.painter().rect_filled(shape, H / 2.0, if on { accent() } else { fill() });
             if response.hovered() && !on {
                 ui.painter().rect_filled(shape, H / 2.0, alpha(WHITE, 12));
             }
@@ -132,6 +133,7 @@ impl App {
                 self.open_view(view);
             }
             Some(Tapped::Menu(view)) => self.open_sheet(Sheet::Card(view)),
+            Some(Tapped::Play(view)) => self.play_card(&view),
             None => {}
         }
     }
@@ -148,10 +150,20 @@ impl App {
         if response.hovered() {
             ui.painter().rect_filled(cover, 10.0, alpha(WHITE, 14));
         }
+        let mut play = false;
+        if glass() && ui.rect_contains_pointer(whole) && card.count > 0 && !matches!(card.view, View::Folder(_)) {
+            let badge = Rect::from_center_size(cover.right_bottom() - vec2(27.0, 27.0), vec2(38.0, 38.0));
+            super::glass::clear_pane(ui, &self.glass, badge, 19.0);
+            let response = tap(ui, id.with("play"), badge);
+            icon(ui, Icon::Play, badge.center(), if response.hovered() { 26.0 } else { 23.0 }, WHITE);
+            play = response.clicked();
+        }
         let at = shrink(pos2(min.x, min.y + w + 8.0));
         text(ui, at, Align2::LEFT_TOP, card.shown_title(), 15.0, Weight::Semi, WHITE, w);
         text(ui, at + vec2(0.0, 20.0), Align2::LEFT_TOP, subtitle, 13.0, Weight::Regular, secondary(), w);
-        if response.clicked() {
+        if play {
+            Some(Tapped::Play(card.view.clone()))
+        } else if response.clicked() {
             Some(Tapped::Open(card.view.clone()))
         } else if response.secondary_clicked() {
             Some(Tapped::Menu(card.view.clone()))
@@ -161,12 +173,13 @@ impl App {
     }
 
     pub(super) fn card_grid(&mut self, ui: &Ui, id: &str, cards: &[Card], x0: f32, x1: f32, top: f32) -> f32 {
-        let columns = crate::app::modern::grid_columns(x1 - x0, CARD_MIN, CARD_GAP);
-        let w = (x1 - x0 - CARD_GAP * (columns - 1) as f32) / columns as f32;
+        let (min_w, gap) = if glass() { (164.0, 20.0) } else { (CARD_MIN, CARD_GAP) };
+        let columns = crate::app::modern::grid_columns(x1 - x0, min_w, gap);
+        let w = (x1 - x0 - gap * (columns - 1) as f32) / columns as f32;
         let h = w + CARD_CAPTION;
         let mut tapped = None;
         for (i, card) in cards.iter().enumerate() {
-            let min = pos2(x0 + (i % columns) as f32 * (w + CARD_GAP), top + (i / columns) as f32 * h);
+            let min = pos2(x0 + (i % columns) as f32 * (w + gap), top + (i / columns) as f32 * h);
             if ui.is_rect_visible(Rect::from_min_size(min, vec2(w, h))) {
                 let id = Id::new(("phone-card", id, &card.view));
                 tapped = self.draw_card(ui, id, min, w, card, &card.subtitle()).or(tapped);
@@ -186,28 +199,29 @@ impl App {
         let y = section_title(ui, x0, x1, top, title);
         if let Some(tab) = all {
             let at = pos2(x1, y - 10.0);
-            if link(ui, Id::new(("shelf-all", tab)), at, Align2::RIGHT_BOTTOM, tr("See All", "Tümü"), 15.0, Weight::Regular, ACCENT) {
+            if link(ui, Id::new(("shelf-all", tab)), at, Align2::RIGHT_BOTTOM, tr("See All", "Tümü"), 15.0, Weight::Regular, accent()) {
                 self.phone.tab = tab;
             }
         }
-        let height = SHELF_CARD + CARD_CAPTION - 22.0;
+        let card_w = if glass() { 172.0 } else { SHELF_CARD };
+        let height = card_w + CARD_CAPTION - 22.0;
         let rect = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, height));
         if !ui.is_rect_visible(rect) {
             return rect.bottom() + SECTION;
         }
-        let step = SHELF_CARD + SHELF_GAP;
-        let strip = strip(ui, Id::new(("phone-shelf", title)), rect, cards.len() as f32 * step - SHELF_GAP);
+        let step = card_w + if glass() { 20.0 } else { SHELF_GAP };
+        let strip = strip(ui, Id::new(("phone-shelf", title)), rect, cards.len() as f32 * step - (step - card_w));
         let mut tapped = None;
         for (i, card) in cards.iter().enumerate() {
             let x = x0 + i as f32 * step - strip.offset;
-            if x > x1 || x + SHELF_CARD < x0 {
+            if x > x1 || x + card_w < x0 {
                 continue;
             }
             let subtitle = if years && card.year > 0 { card.year.to_string() } else { card.subtitle() };
             let id = Id::new(("shelf-card", title, &card.view));
-            tapped = self.draw_card(&strip.ui, id, pos2(x, y), SHELF_CARD, card, &subtitle).or(tapped);
+            tapped = self.draw_card(&strip.ui, id, pos2(x, y), card_w, card, &subtitle).or(tapped);
         }
-        strip.arrows(rect, y + SHELF_CARD / 2.0);
+        strip.arrows(rect, y + card_w / 2.0);
         self.on_card(tapped);
         rect.bottom() + SECTION
     }
@@ -228,7 +242,7 @@ impl App {
                 let tile = Rect::from_min_size(min, vec2(w, H));
                 let response = tap(ui, Id::new(("home-tile", i)), tile);
                 let tile = scaled(tile, bounce(ui, &response, 0.96));
-                ui.painter().rect_filled(tile, 14.0, if response.hovered() { ELEVATED2 } else { ELEVATED });
+                ui.painter().rect_filled(tile, 14.0, if response.hovered() { elevated_hot() } else { elevated() });
                 let (which, color) = smart_look(kind);
                 let square = Rect::from_min_size(tile.min + vec2(9.0, 9.0), vec2(38.0, 38.0));
                 shaded_rect(ui, square, 9.0, color);
@@ -277,7 +291,7 @@ impl App {
 
     fn retry(&mut self, ui: &Ui, x0: f32, x1: f32, y: f32) -> f32 {
         let at = pos2((x0 + x1) / 2.0, y);
-        if link(ui, Id::new("home-retry"), at, Align2::CENTER_TOP, tr("Try again", "Tekrar dene"), 17.0, Weight::Semi, ACCENT) {
+        if link(ui, Id::new("home-retry"), at, Align2::CENTER_TOP, tr("Try again", "Tekrar dene"), 17.0, Weight::Semi, accent()) {
             self.sync_server();
         }
         y + 40.0
@@ -306,7 +320,7 @@ impl App {
                     ui.painter().rect_filled(row.expand2(vec2(8.0, -1.0)), 8.0, alpha(WHITE, 13));
                 }
                 let cy = row.center().y;
-                icon(ui, Icon::Folder, pos2(x0 + 20.0, cy), 28.0, ACCENT);
+                icon(ui, Icon::Folder, pos2(x0 + 20.0, cy), 28.0, accent());
                 icon(ui, Icon::Right, pos2(x1 - 8.0, cy), 20.0, tertiary());
                 let count = text(ui, pos2(x1 - 24.0, cy), Align2::RIGHT_CENTER, &lists_text(folder.count), 14.0, Weight::Regular, secondary(), 120.0);
                 text(ui, pos2(x0 + 54.0, cy), Align2::LEFT_CENTER, &folder.title, 17.0, Weight::Regular, WHITE, count.left() - x0 - 66.0);
@@ -352,7 +366,7 @@ impl App {
         const H: f32 = 46.0;
         let mut y = section_title(ui, x0, x1, top, tr("Recent Searches", "Son aramalar")) - 4.0;
         let at = pos2(x1, y - 6.0);
-        if link(ui, Id::new("searches-clear"), at, Align2::RIGHT_BOTTOM, tr("Clear", "Temizle"), 15.0, Weight::Regular, ACCENT) {
+        if link(ui, Id::new("searches-clear"), at, Align2::RIGHT_BOTTOM, tr("Clear", "Temizle"), 15.0, Weight::Regular, accent()) {
             self.phone.kept.searches.clear();
         }
         for (i, search) in self.phone.kept.searches.clone().into_iter().enumerate() {
@@ -435,10 +449,11 @@ impl App {
             if nav_back(ui, Id::new("detail-back"), x0, nav, &self.back_label()) {
                 self.close_detail();
             }
-            if icon_button(ui, Id::new("detail-more"), pos2(x1 - 14.0, nav), 44.0, Icon::More, 26.0, ACCENT, tr("Options", "Seçenekler")) {
+            if icon_button(ui, Id::new("detail-more"), pos2(x1 - 14.0, nav), 44.0, Icon::More, 26.0, accent(), tr("Options", "Seçenekler")) {
                 self.open_sheet(Sheet::Card(View::Folder(id.to_string())));
             }
-            let title = text(ui, pos2(x0, top + 56.0), Align2::LEFT_TOP, &folder.name, 34.0, Weight::Bold, WHITE, x1 - x0);
+            let title_y = if glass() { 10.0 } else { 56.0 };
+            let title = text(ui, pos2(x0, top + title_y), Align2::LEFT_TOP, &folder.name, 34.0, Weight::Bold, WHITE, x1 - x0);
             let count = lists_text(lists.len());
             let y = text(ui, pos2(x0, title.bottom()), Align2::LEFT_TOP, &count, 15.0, Weight::Regular, secondary(), 300.0).bottom() + 20.0;
             let bottom = if lists.is_empty() {

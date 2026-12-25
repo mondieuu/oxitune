@@ -1,4 +1,5 @@
-//! Arayüz temaları. "Oxitune" (varsayılan) telefon uygulamasının tasarımıdır. "Klasik" önceki görünümü korur; "Modern" koyu/açık,
+//! Arayüz temaları. "Cam" (varsayılan) yüzen cam panelli geniş ekran görünümüdür;
+//! "Oxitune" telefon uygulamasının tasarımıdır. "Klasik" önceki görünümü korur; "Modern" koyu/açık,
 //! sekmeli, kapak ağırlıklı yeni görünümdür. Modern temanın paleti ve düzeni,
 //! foobar2000 için Eole temasından (JStheme_common.js) esinlenmiştir.
 
@@ -8,7 +9,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeKind {
     /// Telefondaki Oxitune'un görünümü: siyah zemin, kırmızı vurgu.
-    #[default]
     Oxitune,
     /// Önceki (egui varsayılanına yakın) görünüm.
     Classic,
@@ -16,18 +16,29 @@ pub enum ThemeKind {
     ModernDark,
     #[serde(alias = "EoleLight")]
     ModernLight,
+    /// Geniş ekran düzeni: yüzen cam kenar çubuğu ve oynatıcı. Sayfalar Oxitune görünümüyle ortaktır.
+    /// İlerideki sürümlerden gelen bilinmeyen görünüm adları da varsayılana düşer.
+    #[default]
+    #[serde(other)]
+    Glass,
 }
 
 impl ThemeKind {
-    pub const ALL: [ThemeKind; 4] = [ThemeKind::Oxitune, ThemeKind::ModernDark, ThemeKind::ModernLight, ThemeKind::Classic];
+    pub const ALL: [ThemeKind; 5] = [ThemeKind::Glass, ThemeKind::Oxitune, ThemeKind::ModernDark, ThemeKind::ModernLight, ThemeKind::Classic];
 
     pub fn label(self) -> &'static str {
         match self {
             ThemeKind::Oxitune => "Oxitune",
+            ThemeKind::Glass => oxitune_core::tr("Glass", "Cam"),
             ThemeKind::Classic => oxitune_core::tr("Classic", "Klasik"),
             ThemeKind::ModernDark => oxitune_core::tr("Modern (dark)", "Modern (koyu)"),
             ThemeKind::ModernLight => oxitune_core::tr("Modern (light)", "Modern (açık)"),
         }
+    }
+
+    /// Telefon uygulamasının sayfalarını kullanan görünümler.
+    pub fn is_phone(self) -> bool {
+        matches!(self, ThemeKind::Oxitune | ThemeKind::Glass)
     }
 
     pub fn is_modern(self) -> bool {
@@ -64,7 +75,9 @@ pub fn alpha(c: Color32, a: u8) -> Color32 {
 }
 
 pub fn palette(kind: ThemeKind) -> Palette {
-    if kind == ThemeKind::Oxitune {
+    if kind == ThemeKind::Glass {
+        Palette { bg: Color32::from_rgb(0x13, 0x13, 0x16), panel: Color32::from_rgb(0x1E, 0x1E, 0x22), ..palette(ThemeKind::Oxitune) }
+    } else if kind == ThemeKind::Oxitune {
         Palette {
             dark: true,
             bg: grey(0),
@@ -189,7 +202,7 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
     w.open.bg_fill = alpha(p.text, 34);
     w.open.weak_bg_fill = alpha(p.text, 30);
     w.open.fg_stroke = Stroke::new(1.0_f32, p.full);
-    if kind == ThemeKind::Oxitune {
+    if kind.is_phone() {
         v.window_rounding = 16.0_f32.into();
         v.menu_rounding = 10.0_f32.into();
         v.text_cursor.stroke.color = p.highlight;
@@ -248,9 +261,14 @@ mod tests {
 
     #[test]
     fn theme_defaults_and_serde() {
-        assert_eq!(ThemeKind::default(), ThemeKind::Oxitune);
+        assert_eq!(ThemeKind::default(), ThemeKind::Glass);
         assert!(!ThemeKind::Classic.is_modern() && ThemeKind::ModernLight.is_modern());
         let json = serde_json::to_string(&ThemeKind::Classic).unwrap();
         assert_eq!(serde_json::from_str::<ThemeKind>(&json).unwrap(), ThemeKind::Classic);
+        let glass = serde_json::to_string(&ThemeKind::Glass).unwrap();
+        assert_eq!(glass, "\"Glass\"");
+        assert_eq!(serde_json::from_str::<ThemeKind>(&glass).unwrap(), ThemeKind::Glass);
+        assert_eq!(serde_json::from_str::<ThemeKind>("\"FutureLook\"").unwrap(), ThemeKind::default());
+        assert_eq!(serde_json::from_str::<ThemeKind>("\"EoleDark\"").unwrap(), ThemeKind::ModernDark);
     }
 }

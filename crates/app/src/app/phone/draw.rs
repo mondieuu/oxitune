@@ -1,7 +1,7 @@
 //! Telefon uygulamasının görsel öğeleri: renkler, yazı, simgeler, kapaklar ve
 //! düğmeler. Ölçüler telefondakiyle aynıdır (1 dp = 1 egui noktası).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,6 +22,47 @@ pub fn alpha(c: Color32, a: u8) -> Color32 {
 }
 
 pub const ACCENT: Color32 = Color32::from_rgb(0xFA, 0x2D, 0x48);
+
+thread_local! {
+    static ACCENT_NOW: Cell<Color32> = const { Cell::new(ACCENT) };
+    /// Cam görünümü mü çiziliyor? Ortak öğeler ölçülerini buna göre seçer.
+    static GLASS: Cell<bool> = const { Cell::new(false) };
+    /// Telefon ölçülerindeki yazıların masaüstünde küçültülme oranı.
+    static SCALE: Cell<f32> = const { Cell::new(1.0) };
+    /// Sayfanın üstünde yüzen çubuğa bırakılan boşluk.
+    static TOP_INSET: Cell<f32> = const { Cell::new(0.0) };
+}
+
+/// Geçerli vurgu rengi; cam görünümünde kapaktan gelebilir.
+pub fn accent() -> Color32 {
+    ACCENT_NOW.get()
+}
+
+pub fn set_accent(color: Color32) {
+    ACCENT_NOW.set(color);
+}
+
+pub fn glass() -> bool {
+    GLASS.get()
+}
+
+pub fn set_glass(on: bool) {
+    GLASS.set(on);
+}
+
+pub fn top_inset() -> f32 {
+    TOP_INSET.get()
+}
+
+/// Telefon için yazılmış bir sayfayı masaüstü ölçülerinde çizer.
+pub fn desktop_page<R>(inset: f32, draw: impl FnOnce() -> R) -> R {
+    TOP_INSET.set(inset);
+    SCALE.set(0.86);
+    let result = draw();
+    SCALE.set(1.0);
+    TOP_INSET.set(0.0);
+    result
+}
 pub const BG: Color32 = Color32::BLACK;
 pub const ELEVATED: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1E);
 pub const ELEVATED2: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x2E);
@@ -36,6 +77,24 @@ pub const BLUE: Color32 = Color32::from_rgb(0x0A, 0x84, 0xFF);
 pub const INDIGO: Color32 = Color32::from_rgb(0x5E, 0x5C, 0xE6);
 pub const PURPLE: Color32 = Color32::from_rgb(0xBF, 0x5A, 0xF2);
 pub const GREY: Color32 = Color32::from_rgb(0x8E, 0x8E, 0x93);
+
+/// Grup ve kart zemini; cam görünümünde arkadaki renk hafifçe geçer.
+pub fn elevated() -> Color32 {
+    if glass() {
+        alpha(WHITE, 17)
+    } else {
+        ELEVATED
+    }
+}
+
+/// Üzerine gelinen kart zemini.
+pub fn elevated_hot() -> Color32 {
+    if glass() {
+        alpha(WHITE, 32)
+    } else {
+        ELEVATED2
+    }
+}
 
 pub fn fill() -> Color32 {
     alpha(Color32::from_rgb(0x78, 0x78, 0x80), 0x3D)
@@ -143,7 +202,9 @@ pub fn font(size: f32, weight: Weight) -> FontId {
         Weight::Semi => FontFamily::Name("semibold".into()),
         Weight::Bold => FontFamily::Name("bold".into()),
     };
-    FontId::new(size, family)
+    // Büyük başlıklar olduğu gibi kalır.
+    let scale = if size <= 20.0 { SCALE.get() } else { 1.0 };
+    FontId::new(size * scale, family)
 }
 
 fn job(text: &str, size: f32, weight: Weight, color: Color32) -> LayoutJob {
@@ -250,11 +311,17 @@ pub enum Icon {
     Refresh,
     Share,
     Grip,
+    Home,
+    Album,
+    Tag,
+    Menu,
+    Import,
+    VolumeOff,
 }
 
 impl Icon {
     #[cfg(test)]
-    const ALL: [Icon; 47] = [
+    const ALL: [Icon; 53] = [
         Icon::Back,
         Icon::Check,
         Icon::Close,
@@ -302,6 +369,12 @@ impl Icon {
         Icon::Refresh,
         Icon::Share,
         Icon::Grip,
+        Icon::Home,
+        Icon::Album,
+        Icon::Tag,
+        Icon::Menu,
+        Icon::Import,
+        Icon::VolumeOff,
     ];
 
     /// Telefondaki simgenin 24×24 birimlik SVG yolu.
@@ -354,6 +427,12 @@ impl Icon {
             Icon::Refresh => "M17.65,6.35C16.2,4.9 14.21,4 12,4c-4.42,0 -7.99,3.58 -7.99,8s3.57,8 7.99,8c3.73,0 6.84,-2.55 7.73,-6h-2.08c-0.82,2.33 -3.04,4 -5.65,4 -3.31,0 -6,-2.69 -6,-6s2.69,-6 6,-6c1.66,0 3.14,0.69 4.22,1.78L13,11h7V4l-2.35,2.35z",
             Icon::Share => "M16,5l-1.42,1.42 -1.59,-1.59V16h-1.98V4.83L9.42,6.42 8,5l4,-4 4,4zM20,10v11c0,1.1 -0.9,2 -2,2H6c-1.11,0 -2,-0.9 -2,-2V10c0,-1.11 0.89,-2 2,-2h3v2H6v11h12V10h-3V8h3c1.1,0 2,0.89 2,2z",
             Icon::Grip => "M20,9H4v2h16V9zM4,15h16v-2H4v2z",
+            Icon::Home => "M10,20v-6h4v6h5v-8h3L12,3 2,12h3v8z",
+            Icon::Album => "M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,16.5c-2.49,0 -4.5,-2.01 -4.5,-4.5S9.51,7.5 12,7.5s4.5,2.01 4.5,4.5 -2.01,4.5 -4.5,4.5zM12,11c-0.55,0 -1,0.45 -1,1s0.45,1 1,1 1,-0.45 1,-1 -0.45,-1 -1,-1z",
+            Icon::Tag => "M21.41,11.58l-9,-9C12.05,2.22 11.55,2 11,2H4C2.9,2 2,2.9 2,4v7c0,0.55 0.22,1.05 0.59,1.42l9,9c0.36,0.36 0.86,0.58 1.41,0.58 0.55,0 1.05,-0.22 1.41,-0.59l7,-7c0.37,-0.36 0.59,-0.86 0.59,-1.41 0,-0.55 -0.23,-1.06 -0.59,-1.42zM5.5,7C4.67,7 4,6.33 4,5.5S4.67,4 5.5,4 7,4.67 7,5.5 6.33,7 5.5,7z",
+            Icon::Menu => "M3,18h18v-2H3v2zM3,13h18v-2H3v2zM3,6v2h18V6H3z",
+            Icon::Import => "M14,2H6C4.9,2 4,2.9 4,4v16c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V8l-6,-6zM12,19l-4,-4h2.5v-4h3v4H16l-4,4zM13,9V3.5L18.5,9H13z",
+            Icon::VolumeOff => "M7,9v6h4l5,5V4l-5,5H7z",
         }
     }
 }
@@ -686,7 +765,7 @@ pub fn playing_bars(ui: &Ui, center: Pos2, animate: bool) {
     let origin = center - vec2(SIZE / 2.0, SIZE / 2.0);
     for (i, h) in [0.35 + 0.65 * p, 1.0 - 0.6 * p, 0.5 + 0.5 * (1.0 - p)].into_iter().enumerate() {
         let min = origin + vec2(i as f32 * bar * 2.0, SIZE * (1.0 - h));
-        ui.painter().rect_filled(Rect::from_min_size(min, vec2(bar, SIZE * h)), bar / 2.0, ACCENT);
+        ui.painter().rect_filled(Rect::from_min_size(min, vec2(bar, SIZE * h)), bar / 2.0, accent());
     }
 }
 
@@ -717,7 +796,7 @@ pub fn tinted_button(ui: &Ui, id: Id, rect: Rect, which: Icon, label: &str, enab
     if enabled && response.hovered() {
         ui.painter().rect_filled(r, 12.0, alpha(WHITE, 8));
     }
-    let color = if enabled { ACCENT } else { alpha(ACCENT, 89) };
+    let color = if enabled { accent() } else { alpha(accent(), 89) };
     let galley = line(ui, label, 17.0, Weight::Semi, color, rect.width() - 50.0);
     let x = r.center().x - (22.0 + 6.0 + galley.size().x) / 2.0;
     icon(ui, which, pos2(x + 11.0, r.center().y), 22.0, color);

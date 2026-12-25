@@ -61,7 +61,7 @@ Oxitune starts in Turkish. To switch to English, click the gear and pick **Engli
 - **Online metadata.** Finds missing titles, artists, albums and cover art, shows an artist biography, and can write the corrected tags back to your files (both optional; files that belong to a server are never changed).
 - **10-band equalizer** and a **spectrum / waveform visualizer**.
 - **Windows integration.** Media keys, the Windows media card (volume flyout / lock screen), and Previous / Play / Next buttons on the taskbar thumbnail.
-- **Other looks.** The default *Oxitune* look, plus *Modern* (dark and light) and *Classic* with a menu bar and panels, under *Settings → Appearance*.
+- **Other looks.** The default *Glass* look (a floating sidebar and player bar made of blurred glass, a colour background taken from the cover, and a full-screen player), plus *Oxitune*, *Modern* (dark and light) and *Classic* with a menu bar and panels, under *Settings → Appearance*.
 - **English and Türkçe.**
 - **Updates from GitHub.** *Settings → Check for updates* downloads the new installer, verifies its SHA-256 checksum and installs it.
 - **Portable data.** Settings, playlists and the library are stored in `oxitune-data` next to the program.
@@ -165,6 +165,9 @@ Bug reports, ideas and pull requests are welcome. Please open an
 
 The Modern theme is inspired by [Eole](https://github.com/Ottodix/Eole-foobar-theme) for foobar2000.
 Oxitune is an independent project and contains no code from foobar2000 or Eole.
+
+The Glass look uses the [Inter](https://github.com/rsms/inter) typeface, under the
+[SIL Open Font License 1.1](assets/fonts/Inter-LICENSE.txt).
 
 ## License
 

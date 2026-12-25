@@ -15,11 +15,13 @@ use super::{
 };
 use crate::app::upload::{Stage, Target};
 use crate::app::{App, PlayState, Sleep, CROSSFADE_CHOICES, SLEEP_CHOICES_MIN};
-use crate::theme::ThemeKind;
+use crate::theme::{self, ThemeKind};
 
 const UPLOAD_W: f32 = 480.0;
 const SHEET_W: f32 = 560.0;
 const SHEET_ROW: f32 = 50.0;
+/// Cam koyuluğu seçenekleri.
+pub(super) const GLASS_TINTS: [(f32, &str, &str); 3] = [(0.15, "Light", "Hafif"), (0.5, "Medium", "Orta"), (0.85, "Dark", "Koyu")];
 
 /// Ayar gruplarını yukarıdan aşağıya dizer (Vinyra ekranı kullanır).
 pub(super) struct Settings<'a> {
@@ -53,7 +55,7 @@ impl Settings<'_> {
         let at = pos2(self.x0 + 16.0, self.y);
         self.y = text(self.ui, at, Align2::LEFT_TOP, title, 13.0, Weight::Regular, secondary(), 500.0).bottom() + 8.0;
         let rect = Rect::from_min_max(pos2(self.x0, self.y), pos2(self.x1, self.y + H * items.len() as f32));
-        self.ui.painter().rect_filled(rect, 12.0, ELEVATED);
+        self.ui.painter().rect_filled(rect, 12.0, elevated());
         let mut clicked = None;
         for (i, item) in items.iter().enumerate() {
             let row = Rect::from_min_size(pos2(self.x0, self.y + H * i as f32), vec2(rect.width(), H));
@@ -73,13 +75,13 @@ impl Settings<'_> {
                 hairline(self.ui, self.x0 + 16.0, self.x1, row.top());
             }
             let cy = row.center().y;
-            let color = if item.accent { ACCENT } else { WHITE };
+            let color = if item.accent { accent() } else { WHITE };
             let value = line(self.ui, item.value, 15.0, Weight::Regular, secondary(), rect.width() * 0.6).size().x;
             let room = rect.width() - 48.0 - value - if item.checked { 34.0 } else { 0.0 };
             let name = text(self.ui, pos2(self.x0 + 16.0, cy), Align2::LEFT_CENTER, item.title, 17.0, Weight::Regular, color, room);
             let mut right = self.x1 - 16.0;
             if item.checked {
-                icon(self.ui, Icon::Check, pos2(right - 11.0, cy), 22.0, ACCENT);
+                icon(self.ui, Icon::Check, pos2(right - 11.0, cy), 22.0, accent());
                 right -= 34.0;
             }
             if !item.value.is_empty() {
@@ -111,7 +113,7 @@ impl App {
         let (x0, x1) = ((full.center().x - width / 2.0).round(), (full.center().x + width / 2.0).round());
         let y = full.top() + 28.0;
         text(ui, pos2(x0, y), Align2::LEFT_CENTER, tr("Upload a song", "Şarkı yükle"), 20.0, Weight::Bold, WHITE, width - 90.0);
-        if link(ui, Id::new("upload-close"), pos2(x1, y), Align2::RIGHT_CENTER, tr("Close", "Kapat"), 17.0, Weight::Regular, ACCENT) {
+        if link(ui, Id::new("upload-close"), pos2(x1, y), Align2::RIGHT_CENTER, tr("Close", "Kapat"), 17.0, Weight::Regular, accent()) {
             self.close_upload();
         }
         let body = Rect::from_min_max(pos2(full.left(), full.top() + 56.0), full.max);
@@ -136,7 +138,7 @@ impl App {
                 }
                 Stage::Sending | Stage::Saving => {
                     y += 90.0;
-                    spinner(ui, pos2(cx, y + 18.0), 36.0, 3.0, ACCENT);
+                    spinner(ui, pos2(cx, y + 18.0), 36.0, 3.0, accent());
                     y += 54.0;
                     let percent = (self.upload.progress * 100.0) as u32;
                     let message = if self.upload.stage == Stage::Saving {
@@ -154,7 +156,7 @@ impl App {
                 }
                 Stage::Done => {
                     y += 60.0;
-                    icon(ui, Icon::Downloaded, pos2(cx, y + 28.0), 56.0, ACCENT);
+                    icon(ui, Icon::Downloaded, pos2(cx, y + 28.0), 56.0, accent());
                     y += 72.0;
                     y += paragraph(ui, pos2(cx, y), &self.upload.done_text, 17.0, Weight::Regular, WHITE, width) + 28.0;
                     let label = tr("Upload another", "Başka şarkı yükle");
@@ -168,7 +170,7 @@ impl App {
             }
             if !self.upload.error.is_empty() {
                 y += 18.0;
-                y += paragraph(ui, pos2(cx, y), &self.upload.error, 15.0, Weight::Regular, ACCENT, width);
+                y += paragraph(ui, pos2(cx, y), &self.upload.error, 15.0, Weight::Regular, accent(), width);
             }
             y + 40.0
         });
@@ -218,7 +220,7 @@ impl App {
             spinner(ui, pos2(x1 - 10.0, y + 12.0), 16.0, 2.0, secondary());
         } else {
             let label = tr("Search again", "Yeniden ara");
-            if link(ui, Id::new("upload-search"), pos2(x1, y + 12.0), Align2::RIGHT_CENTER, label, 15.0, Weight::Regular, ACCENT) {
+            if link(ui, Id::new("upload-search"), pos2(x1, y + 12.0), Align2::RIGHT_CENTER, label, 15.0, Weight::Regular, accent()) {
                 self.search_upload();
             }
         }
@@ -240,7 +242,7 @@ impl App {
             let detail = format!("{} · {}", found.artist, found.album);
             text(ui, pos2(left, row.center().y + 2.0), Align2::LEFT_TOP, &detail, 13.0, Weight::Regular, secondary(), room);
             if self.upload.chosen == Some(i) {
-                icon(ui, Icon::Check, pos2(x1 - 11.0, row.center().y), 22.0, ACCENT);
+                icon(ui, Icon::Check, pos2(x1 - 11.0, row.center().y), 22.0, accent());
             }
             if response.clicked() {
                 self.choose_match(i);
@@ -252,7 +254,7 @@ impl App {
 
     // ---------------------------------------------------------------- çalar
 
-    fn duration(&self) -> f64 {
+    pub(super) fn duration(&self) -> f64 {
         self.now_playing.as_ref().map_or(0.0, |t| t.duration_secs)
     }
 
@@ -310,7 +312,7 @@ impl App {
             full.rect_filled(rect, 16.0, alpha(WHITE, 20));
             let x = rect.left() + rect.width() * progress;
             let done = ui.painter().with_clip_rect(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), pos2(x, rect.bottom())));
-            done.rect_filled(rect, 16.0, ACCENT);
+            done.rect_filled(rect, 16.0, accent());
 
             let cy = rect.center().y;
             let cover = Rect::from_center_size(pos2(rect.left() + 30.0, cy), vec2(44.0, 44.0));
@@ -359,8 +361,15 @@ impl App {
                 ctx.request_repaint();
             }
             ui.painter().rect_filled(rect, 0.0, ELEVATED);
-            let hue = hue_of(&track.album);
-            glow(ui, rect, alpha(hsl(hue, 0.6, 0.30), 191), alpha(hsl(hue + 40.0, 0.5, 0.16), 140));
+            if self.is_glass() {
+                // Cam görünümünde renkler addan değil kapaktan gelir.
+                let colors = self.field_colors(ctx).map(|c| theme::mix(c, Color32::BLACK, 0.35));
+                super::glass::field(ui, rect, theme::mix(colors[0], Color32::from_rgb(10, 10, 14), 0.62), colors, 0.85, 0.0, 1.0);
+                ui.painter().rect_filled(rect, 0.0, alpha(Color32::BLACK, 50));
+            } else {
+                let hue = hue_of(&track.album);
+                glow(ui, rect, alpha(hsl(hue, 0.6, 0.30), 191), alpha(hsl(hue + 40.0, 0.5, 0.16), 140));
+            }
 
             let width = (rect.width() - 56.0).min(424.0);
             let (x0, x1) = ((rect.center().x - width / 2.0).round(), (rect.center().x + width / 2.0).round());
@@ -406,7 +415,7 @@ impl App {
                 self.open_sheet(Sheet::Track { track: Box::new(track.clone()), from: None });
             }
             round(x1 - 60.0);
-            let color = if loved { ACCENT } else { WHITE };
+            let color = if loved { accent() } else { WHITE };
             if icon_button(ui, Id::new("now-heart"), pos2(x1 - 60.0, names), 38.0, heart, 20.0, color, hint) {
                 self.toggle_favorite(&track);
             }
@@ -481,7 +490,7 @@ impl App {
             paragraph(ui, pos2(rect.center().x, rect.center().y - 20.0), message, 17.0, Weight::Regular, secondary(), rect.width());
             let at = pos2(rect.center().x, rect.center().y + 20.0);
             let label = tr("Search online", "İnternette ara");
-            if !searching && link(ui, Id::new("now-find-lyrics"), at, Align2::CENTER_TOP, label, 17.0, Weight::Semi, ACCENT) {
+            if !searching && link(ui, Id::new("now-find-lyrics"), at, Align2::CENTER_TOP, label, 17.0, Weight::Semi, accent()) {
                 self.fetch_lyrics_online();
             }
             return;
@@ -544,8 +553,12 @@ impl App {
         Area::new(Id::new("phone-sheet")).order(Order::Foreground).fixed_pos(pos2(0.0, 0.0)).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(screen);
             let backdrop = ui.allocate_rect(screen, Sense::click_and_drag());
-            ui.painter().rect_filled(screen, 0.0, alpha(BG, (150.0 * t) as u8));
-            if backdrop.clicked() {
+            // Cam görünümünde menüler sayfayı karartmaz, yalnızca ortadaki pencereler karartır.
+            let menu = glass() && !matches!(sheet, Sheet::Name { .. } | Sheet::Confirm(_) | Sheet::Share(_) | Sheet::ShareLines { .. });
+            if !menu {
+                ui.painter().rect_filled(screen, 0.0, alpha(BG, (150.0 * t) as u8));
+            }
+            if backdrop.clicked() || menu && backdrop.secondary_clicked() {
                 self.phone.sheet = None;
             }
             match sheet {
@@ -780,6 +793,10 @@ impl App {
                     Pick::Order => {
                         (tr("Order", "Sıralama"), RuleOrder::ALL.iter().map(|o| choice(o.label(), *o == self.phone.draft.order)).collect())
                     }
+                    Pick::Tint => {
+                        let lines = GLASS_TINTS.iter().map(|(value, en, turkish)| choice(tr(en, turkish), *value == self.glass.tint)).collect();
+                        (tr("Glass tint", "Cam koyuluğu"), lines)
+                    }
                     Pick::Limit => (tr("Limit", "En fazla"), LIMITS.iter().map(|l| choice(&limit_text(*l), *l == self.phone.draft.limit)).collect()),
                 };
                 let hint = match pick {
@@ -800,21 +817,41 @@ impl App {
             _ => return,
         };
 
-        let row_h = |l: &Line| if l.heading { 34.0 } else { SHEET_ROW };
+        let menu = glass();
+        let row_h = |l: &Line| match (menu, l.heading) {
+            (true, true) => 28.0,
+            (true, false) => 34.0,
+            (false, true) => 34.0,
+            (false, false) => SHEET_ROW,
+        };
         let content: f32 = lines.iter().map(row_h).sum();
-        let head = if hint.is_empty() { 66.0 } else { 88.0 };
-        let height = (head + content + 20.0).min(screen.height() * 0.82);
-        let width = (screen.width()).min(SHEET_W);
-        let top = screen.bottom() - height * t;
-        let rect = Rect::from_min_size(pos2((screen.center().x - width / 2.0).round(), top.round()), vec2(width, height));
+        let (head, width, rect);
+        if menu {
+            // Tıklanan yerde açılan cam menü; ekrandan taşmaz.
+            head = if hint.is_empty() { 42.0 } else { 58.0 };
+            width = 280.0;
+            let height = (head + content + 10.0).min(screen.height() - 24.0);
+            let from = self.phone.sheet_from.unwrap_or(screen.center());
+            let x = if from.x + width + 12.0 > screen.right() { from.x - width } else { from.x };
+            let min = pos2(x.max(12.0).round(), (from.y + 4.0).min(screen.bottom() - 12.0 - height).max(12.0).round());
+            rect = Rect::from_min_size(min, vec2(width, height));
+            super::glass::pane(ui, &self.glass, rect, 14.0, t);
+        } else {
+            head = if hint.is_empty() { 66.0 } else { 88.0 };
+            width = (screen.width()).min(SHEET_W);
+            let height = (head + content + 20.0).min(screen.height() * 0.82);
+            let top = screen.bottom() - height * t;
+            rect = Rect::from_min_size(pos2((screen.center().x - width / 2.0).round(), top.round()), vec2(width, height));
+            let round = egui::Rounding { nw: 24.0, ne: 24.0, sw: 0.0, se: 0.0 };
+            ui.painter().rect_filled(rect, round, ELEVATED);
+            let handle = Rect::from_center_size(pos2(rect.center().x, rect.top() + 14.0), vec2(32.0, 4.0));
+            ui.painter().rect_filled(handle, 2.0, secondary());
+        }
         ui.interact(rect, Id::new("sheet-body"), Sense::click_and_drag());
-        let round = egui::Rounding { nw: 24.0, ne: 24.0, sw: 0.0, se: 0.0 };
-        ui.painter().rect_filled(rect, round, ELEVATED);
-        let handle = Rect::from_center_size(pos2(rect.center().x, rect.top() + 14.0), vec2(32.0, 4.0));
-        ui.painter().rect_filled(handle, 2.0, secondary());
-        let (x0, room) = (rect.left() + 20.0, width - 40.0);
-        text(ui, pos2(x0, rect.top() + 32.0), Align2::LEFT_TOP, &title, 17.0, Weight::Semi, WHITE, room);
-        text(ui, pos2(x0, rect.top() + 56.0), Align2::LEFT_TOP, &hint, 14.0, Weight::Regular, secondary(), room);
+        let (x0, room) = (rect.left() + if menu { 14.0 } else { 20.0 }, width - if menu { 28.0 } else { 40.0 });
+        let (title_y, hint_y) = if menu { (13.0, 33.0) } else { (32.0, 56.0) };
+        text(ui, pos2(x0, rect.top() + title_y), Align2::LEFT_TOP, &title, 17.0, Weight::Semi, WHITE, room);
+        text(ui, pos2(x0, rect.top() + hint_y), Align2::LEFT_TOP, &hint, 14.0, Weight::Regular, secondary(), room);
 
         let mut picked = None;
         let body = Rect::from_min_max(pos2(rect.left(), rect.top() + head), rect.max);
@@ -832,13 +869,14 @@ impl App {
                 }
                 let response = tap(ui, Id::new(("sheet-row", i)), row);
                 if response.hovered() {
-                    ui.painter().rect_filled(row, 0.0, alpha(WHITE, 12));
+                    let (shape, round) = if menu { (row.shrink2(vec2(6.0, 1.0)), 8.0) } else { (row, 0.0) };
+                    ui.painter().rect_filled(shape, round, alpha(WHITE, if menu { 28 } else { 12 }));
                 }
-                let color = if l.accent { ACCENT } else { WHITE };
+                let color = if l.accent { accent() } else { WHITE };
                 let cy = row.center().y;
-                let mut right = rect.right() - 20.0;
+                let mut right = rect.right() - if menu { 12.0 } else { 20.0 };
                 if l.checked {
-                    icon(ui, Icon::Check, pos2(right - 11.0, cy), 22.0, ACCENT);
+                    icon(ui, Icon::Check, pos2(right - 11.0, cy), 22.0, accent());
                 }
                 if !l.value.is_empty() {
                     right -= 32.0;
@@ -852,7 +890,7 @@ impl App {
                     picked = Some(i);
                 }
             }
-            ui.allocate_rect(Rect::from_min_max(area.min, pos2(area.right(), y + 20.0)), Sense::hover());
+            ui.allocate_rect(Rect::from_min_max(area.min, pos2(area.right(), y + if menu { 6.0 } else { 20.0 })), Sense::hover());
         });
 
         let Some(i) = picked else { return };
@@ -956,6 +994,7 @@ impl App {
                 }
                 Pick::Order => self.phone.draft.order = RuleOrder::ALL[i],
                 Pick::Limit => self.phone.draft.limit = LIMITS[i],
+                Pick::Tint => self.glass.tint = GLASS_TINTS[i].0,
             },
             Sheet::Quality(view) => {
                 self.set_quality(QUALITIES[i]);
@@ -1069,7 +1108,7 @@ impl App {
             NameFor::Token => (tr("ListenBrainz token", "ListenBrainz belirteci"), tr("Save", "Kaydet")),
             _ => (tr("New Playlist", "Yeni Çalma Listesi"), tr("Create", "Oluştur")),
         };
-        let rect = dialog(ui, screen, t, 196.0);
+        let rect = dialog(ui, &self.glass, screen, t, 196.0);
         text(ui, rect.min + vec2(24.0, 22.0), Align2::LEFT_TOP, title, 20.0, Weight::Semi, WHITE, rect.width() - 48.0);
         let cell = Rect::from_min_size(rect.min + vec2(24.0, 66.0), vec2(rect.width() - 48.0, 50.0));
         ui.painter().rect_filled(cell, 10.0, ELEVATED2);
@@ -1131,7 +1170,7 @@ impl App {
                 tr("Sign Out", "Çıkış Yap"),
             ),
         };
-        let rect = dialog(ui, screen, t, 178.0);
+        let rect = dialog(ui, &self.glass, screen, t, 178.0);
         let room = rect.width() - 48.0;
         text(ui, rect.min + vec2(24.0, 22.0), Align2::LEFT_TOP, &title, 20.0, Weight::Semi, WHITE, room);
         let galley = ui.fonts(|f| f.layout(message.to_string(), font(15.0, Weight::Regular), secondary(), room));
@@ -1172,7 +1211,8 @@ impl App {
         job.halign = egui::Align::Center;
         let galley = ctx.fonts(|f| f.layout_job(job));
         let size = galley.size() + vec2(32.0, 20.0);
-        let bottom = screen.bottom() - if self.has_track() { 88.0 } else { 28.0 };
+        let raised = if glass() { self.glass.bar_below } else { self.has_track() };
+        let bottom = screen.bottom() - if raised { 88.0 } else { 28.0 };
         let rect = Rect::from_min_size(pos2(screen.center().x - size.x / 2.0, bottom - size.y), size);
         painter.rect_filled(rect, size.y.min(44.0) / 2.0, tint(Color32::from_rgb(0x3A, 0x3A, 0x3C)));
         painter.galley(pos2(rect.center().x, rect.top() + 10.0), galley, tint(WHITE));
@@ -1180,19 +1220,23 @@ impl App {
 }
 
 /// Ortadaki pencerenin zemini.
-fn dialog(ui: &Ui, screen: Rect, t: f32, height: f32) -> Rect {
+fn dialog(ui: &Ui, look: &super::glass::GlassSettings, screen: Rect, t: f32, height: f32) -> Rect {
     let width = (screen.width() - 48.0).min(360.0);
     let rect = Rect::from_center_size(screen.center() + vec2(0.0, (1.0 - t) * 24.0), vec2(width, height));
     ui.interact(rect, Id::new("dialog-body"), Sense::click_and_drag());
-    ui.painter().rect_filled(rect, 24.0, ELEVATED);
+    if glass() {
+        super::glass::pane(ui, look, rect, 22.0, t);
+    } else {
+        ui.painter().rect_filled(rect, 24.0, ELEVATED);
+    }
     rect
 }
 
 /// Sağ alttaki iki düğme: (onay, vazgeç).
 fn dialog_buttons(ui: &Ui, rect: Rect, confirm: &str) -> (bool, bool) {
     let at = rect.max - vec2(30.0, 34.0);
-    let width = line(ui, confirm, 17.0, Weight::Semi, ACCENT, 200.0).size().x;
-    let ok = link(ui, Id::new("dialog-ok"), at, Align2::RIGHT_CENTER, confirm, 17.0, Weight::Semi, ACCENT);
+    let width = line(ui, confirm, 17.0, Weight::Semi, accent(), 200.0).size().x;
+    let ok = link(ui, Id::new("dialog-ok"), at, Align2::RIGHT_CENTER, confirm, 17.0, Weight::Semi, accent());
     let before = at - vec2(width + 30.0, 0.0);
     let cancel = tr("Cancel", "Vazgeç");
     (ok, link(ui, Id::new("dialog-cancel"), before, Align2::RIGHT_CENTER, cancel, 17.0, Weight::Semi, secondary()))
@@ -1203,11 +1247,11 @@ fn mode_button(ui: &Ui, id: Id, center: egui::Pos2, which: Icon, hint: &str, act
     let response = tap(ui, id, rect);
     let scale = bounce(ui, &response, 0.9);
     if active {
-        ui.painter().rect_filled(scaled(rect, scale), 12.0, alpha(ACCENT, 46));
+        ui.painter().rect_filled(scaled(rect, scale), 12.0, alpha(accent(), 46));
     } else if response.hovered() {
         ui.painter().rect_filled(scaled(rect, scale), 12.0, alpha(WHITE, 14));
     }
-    icon_scaled(ui, which, center, 24.0, if active { ACCENT } else { secondary() }, scale);
+    icon_scaled(ui, which, center, 24.0, if active { accent() } else { secondary() }, scale);
     response.on_hover_text(hint).clicked()
 }
 

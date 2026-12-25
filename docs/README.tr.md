@@ -49,7 +49,7 @@ Yönetici izni gerekmez. Kurucu Başlat menüsü ve masaüstü kısayolları ekl
 - **İnternetten künye.** Eksik başlık, sanatçı, albüm ve kapak bulunur, sanatçı biyografisi gösterilir; düzeltilen etiketler dosyalara yazılabilir (ikisi de isteğe bağlı; sunucuya ait dosyalar hiç değiştirilmez).
 - **10 bantlı ekolayzır** ve **spektrum / dalga formu görselleştirici**.
 - **Windows entegrasyonu.** Medya tuşları, Windows medya kartı ve görev çubuğu önizlemesinde Önceki / Oynat / Sonraki düğmeleri.
-- **Başka görünümler.** Varsayılan *Oxitune* görünümünün yanında, *Ayarlar → Görünüm*'de *Modern* (koyu ve açık) ve *Klasik*.
+- **Başka görünümler.** Varsayılan *Cam* görünümünün (bulanık camdan yüzen kenar çubuğu ve oynatıcı çubuğu, kapaktan gelen renkli arka plan, tam ekran çalan sayfası) yanında, *Ayarlar → Görünüm*'de *Oxitune*, *Modern* (koyu ve açık) ve *Klasik*.
 - **Türkçe ve English.**
 - **Güncellemeler GitHub'dan.** *Ayarlar → Güncellemeleri denetle* yeni kurucuyu indirir, SHA-256 sağlama toplamını doğrular ve kurar.
 - **Taşınabilir veri.** Ayarlar, listeler ve kütüphane program yanındaki `oxitune-data` klasöründe durur.
@@ -105,6 +105,11 @@ cargo run --release -p oxitune
 cargo test --workspace
 ./scripts/build-installer.ps1
 ```
+
+## Teşekkür
+
+Cam görünümü, [SIL Open Font License 1.1](../assets/fonts/Inter-LICENSE.txt) ile dağıtılan
+[Inter](https://github.com/rsms/inter) yazı tipini kullanır.
 
 ## Lisans
 

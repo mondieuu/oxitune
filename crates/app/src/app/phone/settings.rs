@@ -55,7 +55,7 @@ impl Panel<'_> {
         let at = pos2(self.x0 + 16.0, self.y + 26.0);
         self.y = text(ui, at, Align2::LEFT_TOP, title, 13.0, Weight::Regular, secondary(), 500.0).bottom() + 8.0;
         let rect = Rect::from_min_max(pos2(self.x0, self.y), pos2(self.x1, self.y + ROW * items.len() as f32));
-        ui.painter().rect_filled(rect, 12.0, ELEVATED);
+        ui.painter().rect_filled(rect, 12.0, elevated());
         let mut clicked = None;
         for (i, item) in items.iter().enumerate() {
             let row = Rect::from_min_size(pos2(self.x0, self.y + ROW * i as f32), vec2(rect.width(), ROW));
@@ -97,7 +97,7 @@ impl Panel<'_> {
                 End::Value(value) => value,
             };
             let left = self.x0 + INSET;
-            let color = if item.accent { ACCENT } else { WHITE };
+            let color = if item.accent { accent() } else { WHITE };
             // Uzun değer (aygıt adı, klasör) adı sıkıştırmasın.
             let wanted = line(ui, value, 15.0, Weight::Regular, secondary(), rect.width() * 0.45).size().x;
             let room = right - left - if value.is_empty() { 0.0 } else { wanted + 14.0 };
@@ -122,7 +122,7 @@ impl Panel<'_> {
 fn switch(ui: &Ui, id: Id, center: egui::Pos2, on: bool) {
     let t = ui.ctx().animate_bool_with_time(id, on, 0.18);
     let rect = Rect::from_center_size(center, vec2(51.0, 31.0));
-    ui.painter().rect_filled(rect, 15.5, theme::mix(Color32::from_rgb(0x39, 0x39, 0x3D), GREEN, t));
+    ui.painter().rect_filled(rect, 15.5, theme::mix(if glass() { Color32::from_rgb(0x58, 0x58, 0x5E) } else { Color32::from_rgb(0x39, 0x39, 0x3D) }, GREEN, t));
     ui.painter().circle_filled(pos2(rect.left() + 15.5 + 20.0 * t, center.y), 13.5, WHITE);
 }
 
@@ -133,7 +133,8 @@ impl App {
             if nav_back(ui, Id::new("settings-back"), x0, top + 28.0, tr("My Music", "Müziğim")) {
                 self.phone.settings.set(false, &ctx);
             }
-            let title = text(ui, pos2(x0, top + 56.0), Align2::LEFT_TOP, tr("Settings", "Ayarlar"), 34.0, Weight::Bold, WHITE, x1 - x0);
+            let title_y = if glass() { 10.0 } else { 56.0 };
+            let title = text(ui, pos2(x0, top + title_y), Align2::LEFT_TOP, tr("Settings", "Ayarlar"), 34.0, Weight::Bold, WHITE, x1 - x0);
             let y = self.account_card(ui, x0, x1, title.bottom() + 14.0);
             let mut p = Panel { ui, x0, x1, y };
             let pick = |app: &mut Self, what: Pick| app.open_sheet(Sheet::Pick(what));
@@ -147,6 +148,26 @@ impl App {
                 Some(0) => pick(self, Pick::Theme),
                 Some(_) => pick(self, Pick::Language),
                 None => {}
+            }
+
+            if glass() {
+                let tint = super::pages::GLASS_TINTS.iter().find(|(value, ..)| *value == self.glass.tint);
+                let tint = tint.map_or("", |(_, en, turkish)| tr(en, turkish));
+                let items = [
+                    entry(Icon::Sparkle, TEAL, tr("Glass surfaces", "Cam yüzeyler"), End::Toggle(self.glass.clear)),
+                    entry(Icon::Contrast, GREY, tr("Glass tint", "Cam koyuluğu"), End::Pick(tint)),
+                    entry(Icon::Down, BLUE, tr("Player bar at the bottom", "Oynatıcı çubuğu altta"), End::Toggle(self.glass.bar_below)),
+                    entry(Icon::Heart, accent(), tr("Accent colour from the cover", "Vurgu rengini kapaktan al"), End::Toggle(self.glass.cover_accent)),
+                    entry(Icon::Moon, INDIGO, tr("Reduce motion", "Hareketi azalt"), End::Toggle(self.glass.still)),
+                ];
+                match p.group(tr("Glass look", "Cam görünümü"), &items) {
+                    Some(0) => self.glass.clear = !self.glass.clear,
+                    Some(1) => pick(self, Pick::Tint),
+                    Some(2) => self.glass.bar_below = !self.glass.bar_below,
+                    Some(3) => self.glass.cover_accent = !self.glass.cover_accent,
+                    Some(_) => self.glass.still = !self.glass.still,
+                    None => {}
+                }
             }
 
             let (crossfade, sleep) = (self.crossfade_text(), self.sleep_text());
@@ -183,7 +204,7 @@ impl App {
             if self.server.connected() {
                 let (quality, used) = (quality_text(self.server.quality), size_text(self.server.cache_bytes));
                 let mut items = vec![
-                    entry(Icon::Downloaded, ACCENT, tr("Download quality", "İndirme kalitesi"), End::Pick(&quality)),
+                    entry(Icon::Downloaded, accent(), tr("Download quality", "İndirme kalitesi"), End::Pick(&quality)),
                     entry(Icon::Drive, GREY, tr("Space used", "Kullanılan alan"), End::Value(&used)),
                 ];
                 if self.server.cache_bytes > 0 {
@@ -202,7 +223,7 @@ impl App {
             }
 
             // İndirme bölümü kendi ekranında durur.
-            let get = [entry(Icon::Download, ACCENT, tr("Download songs", "Şarkı indir"), End::Open(""))];
+            let get = [entry(Icon::Download, accent(), tr("Download songs", "Şarkı indir"), End::Open(""))];
             if p.group("Vinyra", &get).is_some() {
                 self.open_vinyra();
             }
@@ -286,8 +307,8 @@ impl App {
                 let button = Rect::from_min_max(pos2(x0, y), pos2(x1, y + ROW));
                 let response = tap(ui, Id::new("sign-out"), button);
                 let shape = scaled(button, bounce(ui, &response, 0.98));
-                ui.painter().rect_filled(shape, 12.0, if response.hovered() { ELEVATED2 } else { ELEVATED });
-                text(ui, button.center(), Align2::CENTER_CENTER, tr("Sign Out", "Çıkış Yap"), 17.0, Weight::Regular, ACCENT, 400.0);
+                ui.painter().rect_filled(shape, 12.0, if response.hovered() { elevated_hot() } else { elevated() });
+                text(ui, button.center(), Align2::CENTER_CENTER, tr("Sign Out", "Çıkış Yap"), 17.0, Weight::Regular, accent(), 400.0);
                 if response.clicked() {
                     self.open_sheet(Sheet::Confirm(Confirm::SignOut));
                 }
@@ -301,11 +322,11 @@ impl App {
     fn account_card(&mut self, ui: &Ui, x0: f32, x1: f32, y: f32) -> f32 {
         let card = Rect::from_min_max(pos2(x0, y), pos2(x1, y + 80.0));
         let account = self.server.connection.as_ref().map(|c| (c.user_name.clone(), c.url.clone()));
-        let mut color = ELEVATED;
+        let mut color = elevated();
         if account.is_none() {
             let response = tap(ui, Id::new("sign-in"), card);
             if response.hovered() {
-                color = ELEVATED2;
+                color = elevated_hot();
             }
             if response.clicked() {
                 self.phone.settings.set(false, ui.ctx());
@@ -314,7 +335,7 @@ impl App {
         }
         ui.painter().rect_filled(card, 16.0, color);
         let circle = Rect::from_center_size(pos2(x0 + 40.0, card.center().y), vec2(52.0, 52.0));
-        shaded_rect(ui, circle, 26.0, ACCENT);
+        shaded_rect(ui, circle, 26.0, accent());
         let (left, room) = (circle.right() + 14.0, card.width() - 120.0);
         let (name, detail, dot) = match &account {
             Some((name, url)) if self.server.offline => {
@@ -348,7 +369,7 @@ impl App {
         self.theme = kind;
         theme::apply(ctx, kind);
         install_fonts(ctx, kind);
-        if kind == ThemeKind::Oxitune {
+        if kind.is_phone() {
             self.settings_open = false;
             self.enter_phone();
         }

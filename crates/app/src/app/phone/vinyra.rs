@@ -21,7 +21,7 @@ impl App {
         let (x0, x1) = ((full.center().x - width / 2.0).round(), (full.center().x + width / 2.0).round());
         let y = full.top() + 28.0;
         text(ui, pos2(x0, y), Align2::LEFT_CENTER, tr("Download songs", "Şarkı indir"), 20.0, Weight::Bold, WHITE, width - 90.0);
-        if link(ui, Id::new("vinyra-close"), pos2(x1, y), Align2::RIGHT_CENTER, tr("Close", "Kapat"), 17.0, Weight::Regular, ACCENT) {
+        if link(ui, Id::new("vinyra-close"), pos2(x1, y), Align2::RIGHT_CENTER, tr("Close", "Kapat"), 17.0, Weight::Regular, accent()) {
             self.close_vinyra();
         }
         let body = Rect::from_min_max(pos2(full.left(), full.top() + 56.0), full.max);
@@ -42,7 +42,7 @@ impl App {
                     y + 66.0
                 }
                 state => {
-                    spinner(ui, pos2(cx, top + 108.0), 36.0, 3.0, ACCENT);
+                    spinner(ui, pos2(cx, top + 108.0), 36.0, 3.0, accent());
                     let message = match &state {
                         ToolState::Installing(text) => text.as_str(),
                         _ => tr("Getting ready…", "Hazırlanıyor…"),
@@ -51,7 +51,7 @@ impl App {
                 }
             };
             if !self.vinyra.error.is_empty() {
-                y += paragraph(ui, pos2(cx, y), &self.vinyra.error, 15.0, Weight::Regular, ACCENT, width);
+                y += paragraph(ui, pos2(cx, y), &self.vinyra.error, 15.0, Weight::Regular, accent(), width);
             }
             y + 40.0
         });
@@ -91,7 +91,7 @@ impl App {
         }
         if !self.vinyra.error.is_empty() {
             y += 14.0;
-            y += paragraph(ui, pos2(cx, y), &self.vinyra.error, 15.0, Weight::Regular, ACCENT, width);
+            y += paragraph(ui, pos2(cx, y), &self.vinyra.error, 15.0, Weight::Regular, accent(), width);
         }
         if running || !self.vinyra.rows.is_empty() {
             y = self.vinyra_rows(ui, x0, x1, y + 22.0);
@@ -153,7 +153,7 @@ impl App {
         let mut y = text(ui, pos2(x0, top), Align2::LEFT_TOP, &self.vinyra.summary(), 15.0, Weight::Semi, WHITE, width - 130.0).bottom();
         if !self.vinyra.running && !self.vinyra.updating && self.vinyra.rows.iter().any(|r| matches!(r.status, Status::Failed(_) | Status::Cancelled)) {
             let label = tr("Try again", "Yeniden dene");
-            if link(ui, Id::new("vinyra-retry"), pos2(x1, top), Align2::RIGHT_TOP, label, 15.0, Weight::Regular, ACCENT) {
+            if link(ui, Id::new("vinyra-retry"), pos2(x1, top), Align2::RIGHT_TOP, label, 15.0, Weight::Regular, accent()) {
                 self.retry_vinyra();
             }
         }
@@ -161,7 +161,7 @@ impl App {
         let bar = Rect::from_min_size(pos2(x0, y), vec2(width, 4.0));
         ui.painter().rect_filled(bar, 2.0, alpha(WHITE, 40));
         let done = Rect::from_min_size(bar.min, vec2(width * self.vinyra.progress(), 4.0));
-        ui.painter().rect_filled(done, 2.0, ACCENT);
+        ui.painter().rect_filled(done, 2.0, accent());
         y += 14.0;
         for note in &self.vinyra.notes {
             y += paragraph(ui, pos2((x0 + x1) / 2.0, y), note, 13.0, Weight::Regular, secondary(), width) + 8.0;
@@ -175,7 +175,7 @@ impl App {
             }
             let mark = pos2(x1 - 12.0, cy);
             match &row.status {
-                Status::Done(_) | Status::Exists => icon(ui, Icon::Check, mark, 22.0, ACCENT),
+                Status::Done(_) | Status::Exists => icon(ui, Icon::Check, mark, 22.0, accent()),
                 Status::Failed(_) | Status::Cancelled => icon(ui, Icon::Close, mark, 20.0, secondary()),
                 Status::Waiting => {}
                 _ => spinner(ui, mark, 18.0, 2.0, secondary()),

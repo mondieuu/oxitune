@@ -8,6 +8,7 @@ use oxitune_core::{fmt_time, tr, Track};
 
 use super::draw::{self, *};
 use super::home::section_title;
+use super::shell::pill_button;
 use super::{collections, length_text, matches, same_song, songs_text, Card, Confirm, ListId, NameFor, Sheet, Sort, Tab, View};
 use crate::app::{App, PlayState};
 
@@ -41,10 +42,11 @@ struct Row<'a> {
 
 impl Row<'_> {
     fn height(cover: bool) -> f32 {
-        if cover {
-            62.0
-        } else {
-            56.0
+        match (glass(), cover) {
+            (true, true) => 52.0,
+            (true, false) => 44.0,
+            (false, true) => 62.0,
+            (false, false) => 56.0,
         }
     }
 }
@@ -66,7 +68,7 @@ pub(super) fn column(ui: &mut Ui, salt: impl std::hash::Hash, max_w: f32, add: i
         let area = ui.available_rect_before_wrap();
         let width = (area.width() - 2.0 * SIDE).min(max_w);
         let x0 = (area.center().x - width / 2.0).round();
-        let bottom = add(ui, x0, x0 + width, area.top());
+        let bottom = add(ui, x0, x0 + width, area.top() + top_inset());
         ui.allocate_rect(Rect::from_min_max(area.min, pos2(area.right(), bottom)), Sense::hover());
     });
 }
@@ -77,6 +79,11 @@ fn subtitle(track: &Track) -> String {
 
 impl App {
     pub(in crate::app) fn ui_phone(&mut self, ctx: &egui::Context) {
+        set_glass(self.is_glass());
+        if self.is_glass() {
+            return self.ui_glass(ctx);
+        }
+        set_accent(ACCENT);
         self.covers.begin_frame(ctx);
         self.phone_refresh();
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG)).show(ctx, |ui| {
@@ -151,6 +158,9 @@ impl App {
 
     /// Listelerin altında mini çalara yer bırakır.
     pub(super) fn bottom_pad(&self) -> f32 {
+        if glass() {
+            return if self.glass.bar_below { 108.0 } else { 32.0 };
+        }
         if self.has_track() {
             96.0
         } else {
@@ -164,7 +174,7 @@ impl App {
 
     // ---------------------------------------------------------------- giriş
 
-    fn login_screen(&mut self, ui: &mut Ui, full: Rect) {
+    pub(super) fn login_screen(&mut self, ui: &mut Ui, full: Rect) {
         let now = ui.input(|i| i.time);
         let height = 470.0 + if self.phone.show_server { 50.0 } else { 0.0 };
         let mut submit = false;
@@ -190,7 +200,7 @@ impl App {
             });
             let rows = if self.phone.show_server { 3 } else { 2 };
             let group = Rect::from_min_size(pos2(x0 + shake, y), vec2(width, 50.0 * rows as f32));
-            ui.painter().rect_filled(group, 12.0, ELEVATED);
+            ui.painter().rect_filled(group, 12.0, elevated());
             let cell = |i: usize| {
                 let min = pos2(group.left() + 16.0, group.top() + 50.0 * i as f32);
                 Rect::from_min_size(min, vec2(width - 32.0, 50.0))
@@ -212,14 +222,14 @@ impl App {
                 submit |= server.lost_focus() && enter;
             }
             y = group.bottom() + 10.0;
-            let error = paragraph(ui, pos2(cx, y), &self.server.note, 14.0, Weight::Regular, ACCENT, width);
+            let error = paragraph(ui, pos2(cx, y), &self.server.note, 14.0, Weight::Regular, accent(), width);
             y += error.max(20.0) + 8.0;
 
             let busy = self.server.syncing();
             let button = Rect::from_min_size(pos2(x0, y), vec2(width, 50.0));
             let response = tap(ui, Id::new("login-go"), button);
             let scale = if busy { 1.0 } else { bounce(ui, &response, 0.97) };
-            ui.painter().rect_filled(scaled(button, scale), 12.0, if busy { alpha(ACCENT, 153) } else { ACCENT });
+            ui.painter().rect_filled(scaled(button, scale), 12.0, if busy { alpha(accent(), 153) } else { accent() });
             if busy {
                 spinner(ui, button.center(), 20.0, 2.5, WHITE);
             } else {
@@ -264,7 +274,7 @@ impl App {
             let response = tap(ui, Id::new("phone-settings"), Rect::from_center_size(gear, vec2(34.0, 34.0)));
             let scale = bounce(ui, &response, 0.9);
             ui.painter().circle_filled(gear, 17.0 * scale, if response.hovered() { alpha(WHITE, 48) } else { ELEVATED2 });
-            icon_scaled(ui, Icon::Settings, gear, 20.0, ACCENT, scale);
+            icon_scaled(ui, Icon::Settings, gear, 20.0, accent(), scale);
             if response.on_hover_text(tr("Settings", "Ayarlar")).clicked() {
                 self.phone.visit += 1;
                 self.phone.settings.set(true, ui.ctx());
@@ -273,9 +283,9 @@ impl App {
             let response = tap(ui, Id::new("phone-vinyra"), Rect::from_center_size(get, vec2(34.0, 34.0)));
             let scale = bounce(ui, &response, 0.9);
             ui.painter().circle_filled(get, 17.0 * scale, if response.hovered() { alpha(WHITE, 48) } else { ELEVATED2 });
-            icon_scaled(ui, Icon::Download, get, 20.0, ACCENT, scale);
+            icon_scaled(ui, Icon::Download, get, 20.0, accent(), scale);
             if self.vinyra.running {
-                spinner(ui, get, 38.0, 2.0, ACCENT);
+                spinner(ui, get, 38.0, 2.0, accent());
             }
             if response.on_hover_text(tr("Download songs (Vinyra)", "Şarkı indir (Vinyra)")).clicked() {
                 self.open_vinyra();
@@ -298,7 +308,7 @@ impl App {
         });
     }
 
-    fn tab_page(&mut self, ui: &mut Ui, tab: Tab, x0: f32, x1: f32, mut y: f32) -> f32 {
+    pub(super) fn tab_page(&mut self, ui: &mut Ui, tab: Tab, x0: f32, x1: f32, mut y: f32) -> f32 {
         match tab {
             Tab::Home => self.home_page(ui, x0, x1, y),
             Tab::Playlists => self.playlists_page(ui, x0, x1, y),
@@ -322,7 +332,7 @@ impl App {
 
     /// Arama alanında mı? Son aramalara tıklarken odak kaybolsa da liste
     /// tıklama bitene kadar durur.
-    fn search_is_active(&mut self, ui: &Ui) -> bool {
+    pub(super) fn search_is_active(&mut self, ui: &Ui) -> bool {
         let now = ui.input(|i| i.time);
         let last = self.phone.search_at;
         let recent = last.is_some_and(|at| now - at < 0.25);
@@ -387,6 +397,16 @@ impl App {
     fn play_buttons(&mut self, ui: &Ui, id: &str, x0: f32, x1: f32, y: f32, rows: &Rc<Vec<Track>>) -> f32 {
         let w = (x1 - x0 - 14.0) / 2.0;
         let enabled = !rows.is_empty();
+        if glass() {
+            let button = |i: f32| Rect::from_min_size(pos2(x0 + i * 134.0, y), vec2(124.0, 36.0));
+            if pill_button(ui, Id::new((id, "play")), button(0.0), Icon::Play, tr("Play", "Çal"), true, enabled) {
+                self.play_all(rows, false);
+            }
+            if pill_button(ui, Id::new((id, "shuffle")), button(1.0), Icon::Shuffle, tr("Shuffle", "Karıştır"), false, enabled) {
+                self.play_all(rows, true);
+            }
+            return y + 36.0;
+        }
         let left = Rect::from_min_size(pos2(x0, y), vec2(w, 48.0));
         let right = Rect::from_min_size(pos2(x1 - w, y), vec2(w, 48.0));
         if tinted_button(ui, Id::new((id, "play")), left, Icon::Play, tr("Play", "Çal"), enabled) {
@@ -418,7 +438,99 @@ impl App {
         top + rows.len() as f32 * h
     }
 
+    /// Cam görünümünün satırı: ad, sanatçı ve albüm ayrı sütunlarda.
+    fn wide_row(&mut self, ui: &Ui, id: Id, x0: f32, x1: f32, y: f32, row: Row) -> Hit {
+        let track = row.track;
+        let h = Row::height(row.cover);
+        let rect = Rect::from_min_max(pos2(x0, y), pos2(x1, y + h));
+        let shape = rect.shrink2(vec2(0.0, 1.0));
+        let response = tap(ui, id, rect);
+        let hot = ui.rect_contains_pointer(rect);
+        let mut hit = if response.clicked() {
+            Hit::Open
+        } else if response.secondary_clicked() && row.trail == Trail::More {
+            Hit::Trail
+        } else {
+            Hit::None
+        };
+        let playing = self.has_track() && self.now_playing.as_ref().is_some_and(|t| same_song(t, track));
+        if playing {
+            ui.painter().rect_filled(shape, 9.0, alpha(accent(), 46));
+        } else if hot {
+            ui.painter().rect_filled(shape, 9.0, alpha(WHITE, 20));
+        } else if row.index % 2 == 0 {
+            ui.painter().rect_filled(shape, 9.0, alpha(WHITE, 8));
+        }
+        let cy = rect.center().y;
+        let mark = pos2(x0 + if row.cover { 30.0 } else { 24.0 }, cy);
+        let animate = self.state == PlayState::Playing;
+        if row.cover {
+            let cover = Rect::from_center_size(mark, vec2(38.0, 38.0));
+            artwork(ui, &mut self.covers, Some(&track.path), &track.title, cover, 6.0);
+            if playing || hot {
+                ui.painter().rect_filled(cover, 6.0, alpha(BG, 130));
+            }
+        }
+        if playing {
+            playing_bars(ui, mark, animate);
+        } else if hot && row.trail == Trail::More {
+            icon(ui, Icon::Play, mark, 20.0, WHITE);
+        } else if !row.cover {
+            let number = track.track_no.unwrap_or(row.index as u32 + 1).to_string();
+            text(ui, mark, Align2::CENTER_CENTER, &number, 15.0, Weight::Regular, secondary(), 36.0);
+        }
+
+        let end = pos2(x1 - 22.0, cy);
+        match row.trail {
+            Trail::More if hot => {
+                if icon_button(ui, id.with("more"), end, 34.0, Icon::More, 20.0, WHITE, tr("Options", "Seçenekler")) {
+                    hit = Hit::Trail;
+                }
+            }
+            Trail::More => {}
+            Trail::Plus => icon(ui, Icon::Plus, end, 23.0, accent()),
+            Trail::Check => icon(ui, Icon::Check, end, 21.0, secondary()),
+            Trail::Busy => spinner(ui, end, 16.0, 2.0, secondary()),
+        }
+        let time = text(ui, pos2(x1 - 46.0, cy), Align2::RIGHT_CENTER, &fmt_time(track.duration_secs), 14.0, Weight::Regular, secondary(), 80.0);
+
+        let left = x0 + if row.cover { 60.0 } else { 50.0 };
+        // Süre bir saati aşmadıkça sütunların yeri bütün satırlarda aynıdır.
+        let right = time.left().min(x1 - 92.0) - 20.0;
+        let color = if playing { accent() } else { WHITE };
+        // Albümün kendi sayfasında albüm sütunu gereksizdir.
+        let album = row.cover && right - left > 460.0 && !track.album.is_empty();
+        let split = if album { left + (right - left) * 0.56 } else { right };
+        if row.cover {
+            let mut sub = left;
+            if self.is_downloaded(track) {
+                icon(ui, Icon::Downloaded, pos2(left + 6.0, cy + 9.5), 12.0, accent());
+                sub += 16.0;
+            }
+            text(ui, pos2(left, cy - 1.0), Align2::LEFT_BOTTOM, &track.title, 17.0, Weight::Regular, color, split - left - 20.0);
+            text(ui, pos2(sub, cy + 2.0), Align2::LEFT_TOP, &track.artist, 14.0, Weight::Regular, secondary(), split - sub - 20.0);
+        } else {
+            // Derlemelerde şarkının kendi sanatçısı da görünür.
+            let guest = track.artist != track.album_artist_or_artist() && right - left > 380.0;
+            let room = if guest { (right - left) * 0.6 } else { right - left };
+            let name = text(ui, pos2(left, cy), Align2::LEFT_CENTER, &track.title, 17.0, Weight::Regular, color, room - 24.0);
+            if self.is_downloaded(track) {
+                icon(ui, Icon::Downloaded, pos2(name.right() + 14.0, cy), 12.0, accent());
+            }
+            if guest {
+                text(ui, pos2(left + room, cy), Align2::LEFT_CENTER, &track.artist, 14.0, Weight::Regular, secondary(), right - left - room);
+            }
+        }
+        if album {
+            text(ui, pos2(split, cy), Align2::LEFT_CENTER, &track.album, 14.5, Weight::Regular, secondary(), right - split);
+        }
+        hit
+    }
+
     fn track_row(&mut self, ui: &Ui, id: Id, x0: f32, x1: f32, y: f32, row: Row) -> Hit {
+        if glass() {
+            return self.wide_row(ui, id, x0, x1, y, row);
+        }
         let track = row.track;
         let h = Row::height(row.cover);
         let rect = Rect::from_min_max(pos2(x0, y), pos2(x1, y + h));
@@ -464,7 +576,7 @@ impl App {
                     hit = Hit::Trail;
                 }
             }
-            Trail::Plus => icon(ui, Icon::Plus, at, 26.0, ACCENT),
+            Trail::Plus => icon(ui, Icon::Plus, at, 26.0, accent()),
             Trail::Check => icon(ui, Icon::Check, at, 24.0, secondary()),
             Trail::Busy => spinner(ui, at, 18.0, 2.0, secondary()),
         }
@@ -473,11 +585,11 @@ impl App {
 
         let left = x0 + gutter + 12.0;
         let max_w = time.left() - 12.0 - left;
-        let color = if playing { ACCENT } else { WHITE };
+        let color = if playing { accent() } else { WHITE };
         text(ui, pos2(left, cy - 1.0), Align2::LEFT_BOTTOM, &track.title, 17.0, Weight::Regular, color, max_w);
         let mut sub = pos2(left, cy + 2.0);
         if self.is_downloaded(track) {
-            icon(ui, Icon::Downloaded, pos2(left + 6.5, cy + 11.5), 13.0, ACCENT);
+            icon(ui, Icon::Downloaded, pos2(left + 6.5, cy + 11.5), 13.0, accent());
             sub.x += 17.0;
         }
         text(ui, sub, Align2::LEFT_TOP, row.subtitle, 13.0, Weight::Regular, secondary(), max_w - (sub.x - left));
@@ -486,7 +598,7 @@ impl App {
 
     // ---------------------------------------------------------------- liste içi
 
-    fn detail_screen(&mut self, ui: &mut Ui) {
+    pub(super) fn detail_screen(&mut self, ui: &mut Ui) {
         let Some(view) = self.phone.detail.clone() else { return };
         let header = self.card(&view);
         let all = self.rows("detail-all", Some(view.clone()), "", Sort::ListOrder);
@@ -498,10 +610,11 @@ impl App {
         };
         let is_album = matches!(view, View::Album(_));
 
-        column(ui, ("detail", self.phone.detail_visit), DETAIL_W, |ui, x0, x1, top| {
+        let max_w = if glass() { 1180.0 } else { DETAIL_W };
+        column(ui, ("detail", self.phone.detail_visit), max_w, |ui, x0, x1, top| {
             let nav = top + 6.0 + 22.0;
             if self.phone.arranging {
-                if link(ui, Id::new("arrange-done"), pos2(x1, nav), Align2::RIGHT_CENTER, tr("Done", "Bitti"), 17.0, Weight::Semi, ACCENT) {
+                if link(ui, Id::new("arrange-done"), pos2(x1, nav), Align2::RIGHT_CENTER, tr("Done", "Bitti"), 17.0, Weight::Semi, accent()) {
                     self.phone.arranging = false;
                 }
                 let title = tr("Edit order", "Sırayı düzenle");
@@ -512,12 +625,19 @@ impl App {
                 };
                 return bottom + self.bottom_pad();
             }
+            // Geniş başlık önce çizilir ki sağ üstteki düğmeler onun üstünde kalsın.
+            let wide = match &header {
+                Some(header) if glass() && !self.phone.searching => Some(self.wide_hero(ui, x0, x1, top, header, list.as_ref(), &all, &shown)),
+                _ => None,
+            };
             if nav_back(ui, Id::new("detail-back"), x0, nav, &self.back_label()) {
                 self.close_detail();
             }
+            // Sanatçı başlığının renkli zemininde beyaz simge okunur.
+            let ink = if wide.is_some() && matches!(view, View::Artist(_)) { WHITE } else { accent() };
             let mut right = x1 - 14.0;
             if matches!(view, View::List(_) | View::Rule(_)) {
-                if icon_button(ui, Id::new("detail-more"), pos2(right, nav), 44.0, Icon::More, 26.0, ACCENT, tr("Options", "Seçenekler")) {
+                if icon_button(ui, Id::new("detail-more"), pos2(right, nav), 44.0, Icon::More, 26.0, ink, tr("Options", "Seçenekler")) {
                     self.open_sheet(Sheet::Card(view.clone()));
                 }
                 right -= 44.0;
@@ -529,19 +649,19 @@ impl App {
                 } else {
                     (Icon::HeartOutline, tr("Add to Favorites", "Favorilere ekle"))
                 };
-                if icon_button(ui, Id::new("detail-heart"), pos2(right, nav), 44.0, heart, 24.0, ACCENT, hint) {
+                if icon_button(ui, Id::new("detail-heart"), pos2(right, nav), 44.0, heart, 24.0, ink, hint) {
                     self.toggle_loved(&view);
                 }
                 right -= 44.0;
             }
             if !is_album && !all.is_empty() {
                 let label = tr("Sort", "Sırala");
-                if icon_button(ui, Id::new("detail-sort"), pos2(right, nav), 44.0, Icon::Sort, 24.0, ACCENT, label) {
+                if icon_button(ui, Id::new("detail-sort"), pos2(right, nav), 44.0, Icon::Sort, 24.0, ink, label) {
                     self.open_sheet(Sheet::Sort);
                 }
                 right -= 44.0;
                 let label = tr("Search", "Ara");
-                if icon_button(ui, Id::new("detail-find"), pos2(right, nav), 44.0, Icon::Search, 24.0, ACCENT, label) {
+                if icon_button(ui, Id::new("detail-find"), pos2(right, nav), 44.0, Icon::Search, 24.0, ink, label) {
                     self.phone.searching = !self.phone.searching;
                     self.phone.detail_query.clear();
                     if self.phone.searching {
@@ -559,7 +679,7 @@ impl App {
                 search_field(ui, Id::new("phone-detail-search"), rect, &mut self.phone.detail_query, hint, tr("Clear", "Temizle"));
                 y += 50.0;
             } else if let Some(header) = &header {
-                y = self.hero(ui, x0, x1, y, header, list.as_ref(), &all, &shown);
+                y = wide.unwrap_or_else(|| self.hero(ui, x0, x1, y, header, list.as_ref(), &all, &shown));
                 if matches!(view, View::Artist(_)) {
                     let albums = collections::artist_albums(&self.phone.albums, &all);
                     let before = y;
@@ -573,6 +693,7 @@ impl App {
             if all.is_empty() {
                 let message = match &list {
                     Some(_) => tr("This playlist is empty.\nPress Add Songs to fill it.", "Bu çalma listesi boş.\nŞarkı Ekle ile doldurmaya başla."),
+                    None if matches!(view, View::Smart(_)) => tr("Nothing here yet.", "Burada henüz bir şey yok."),
                     None if matches!(view, View::Rule(_)) => tr("No songs match these rules.", "Bu kurallara uyan şarkı yok."),
                     None => tr("Loading…", "Yükleniyor…"),
                 };
@@ -684,7 +805,7 @@ impl App {
         if let Some(id) = list {
             let area = title.expand2(vec2(30.0, 4.0));
             let response = tap(ui, Id::new("detail-rename"), area).on_hover_text(tr("Rename", "Adını değiştir"));
-            icon(ui, Icon::Edit, pos2(title.right() + 17.0, title.center().y), 18.0, ACCENT);
+            icon(ui, Icon::Edit, pos2(title.right() + 17.0, title.center().y), 18.0, accent());
             if response.clicked() {
                 self.open_sheet(Sheet::Name { purpose: NameFor::Rename(id.clone()), text: card.title.clone() });
             }
@@ -692,7 +813,7 @@ impl App {
         ui.painter().galley(title.min, galley, WHITE);
         y = title.bottom();
         if !card.artist.is_empty() {
-            y = text(ui, pos2(cx, y), Align2::CENTER_TOP, &card.artist, 17.0, Weight::Regular, ACCENT, width).bottom();
+            y = text(ui, pos2(cx, y), Align2::CENTER_TOP, &card.artist, 17.0, Weight::Regular, accent(), width).bottom();
         }
         y += 2.0;
         let mut info = format!("{} · {}", songs_text(all.len()), length_text(card.secs));
@@ -703,7 +824,7 @@ impl App {
         if let Some((status, retry)) = self.download_status(&card.view, all) {
             y += 4.0;
             if retry {
-                if link(ui, Id::new("detail-retry"), pos2(cx, y), Align2::CENTER_TOP, &status, 13.0, Weight::Regular, ACCENT) {
+                if link(ui, Id::new("detail-retry"), pos2(cx, y), Align2::CENTER_TOP, &status, 13.0, Weight::Regular, accent()) {
                     self.retry_downloads();
                 }
                 y += 18.0;
@@ -734,18 +855,18 @@ impl App {
         }
         let id = Id::new("detail-download");
         if !self.is_pinned(view) {
-            if icon_button(ui, id, at, 44.0, Icon::Download, 24.0, ACCENT, tr("Download", "İndir")) {
+            if icon_button(ui, id, at, 44.0, Icon::Download, 24.0, accent(), tr("Download", "İndir")) {
                 self.open_sheet(Sheet::Quality(view.clone()));
             }
             return;
         }
         let clicked = if done >= total {
-            icon_button(ui, id, at, 44.0, Icon::Downloaded, 24.0, ACCENT, tr("Downloaded", "İndirildi"))
+            icon_button(ui, id, at, 44.0, Icon::Downloaded, 24.0, accent(), tr("Downloaded", "İndirildi"))
         } else {
             let turn = std::f32::consts::TAU;
             arc(ui, at, 11.5, 0.0, turn, 2.5, fill());
-            arc(ui, at, 11.5, -turn / 4.0, turn * done as f32 / total as f32, 2.5, ACCENT);
-            icon_button(ui, id, at, 44.0, Icon::Download, 13.0, ACCENT, "")
+            arc(ui, at, 11.5, -turn / 4.0, turn * done as f32 / total as f32, 2.5, accent());
+            icon_button(ui, id, at, 44.0, Icon::Download, 13.0, accent(), "")
         };
         if clicked {
             self.open_sheet(Sheet::Confirm(Confirm::RemoveDownload(view.clone())));
@@ -754,7 +875,7 @@ impl App {
 
     // ---------------------------------------------------------------- şarkı ekle
 
-    fn adder_screen(&mut self, ui: &mut Ui) {
+    pub(super) fn adder_screen(&mut self, ui: &mut Ui) {
         let Some(View::List(list)) = self.phone.detail.clone() else { return };
         let Some(open) = self.list_index(&list) else { return };
         let tab = self.phone.adder_tab;
@@ -769,7 +890,7 @@ impl App {
         let y = full.top() + 10.0;
         text(ui, pos2(x0, y), Align2::LEFT_TOP, tr("Add Songs", "Şarkı Ekle"), 20.0, Weight::Bold, WHITE, width - 90.0);
         text(ui, pos2(x0, y + 26.0), Align2::LEFT_TOP, &name, 13.0, Weight::Regular, secondary(), width - 90.0);
-        if link(ui, Id::new("adder-done"), pos2(x1, y + 22.0), Align2::RIGHT_CENTER, tr("Done", "Bitti"), 17.0, Weight::Semi, ACCENT) {
+        if link(ui, Id::new("adder-done"), pos2(x1, y + 22.0), Align2::RIGHT_CENTER, tr("Done", "Bitti"), 17.0, Weight::Semi, accent()) {
             self.phone.adder.set(false, ui.ctx());
         }
         let mut y = y + 56.0;
@@ -859,10 +980,14 @@ fn song_id(track: &Track) -> String {
 
 /// Sol üstteki "‹ Listeler" düğmesi.
 pub(super) fn nav_back(ui: &Ui, id: Id, x0: f32, y: f32, label: &str) -> bool {
-    let galley = draw::line(ui, label, 17.0, Weight::Regular, ACCENT, 260.0);
+    // Cam görünümünde geri düğmesi oynatıcı çubuğundadır.
+    if glass() {
+        return false;
+    }
+    let galley = draw::line(ui, label, 17.0, Weight::Regular, accent(), 260.0);
     let rect = Rect::from_min_size(pos2(x0 - 8.0, y - 22.0), vec2(30.0 + galley.size().x + 8.0, 44.0));
     let response = tap(ui, id, rect);
-    let color: Color32 = if response.is_pointer_button_down_on() { alpha(ACCENT, 150) } else { ACCENT };
+    let color: Color32 = if response.is_pointer_button_down_on() { alpha(accent(), 150) } else { accent() };
     icon(ui, Icon::Back, pos2(x0 + 7.0, y), 30.0, color);
     ui.painter().galley_with_override_text_color(pos2(x0 + 22.0, y - galley.size().y / 2.0), galley, color);
     response.clicked()

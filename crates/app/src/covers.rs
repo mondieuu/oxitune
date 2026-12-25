@@ -160,6 +160,51 @@ pub fn dominant_color(img: &image::RgbaImage) -> Option<Color32> {
     })
 }
 
+/// Kapağın birbirinden farklı üç rengi, en çok yer kaplayandan başlayarak.
+/// Çok koyu renkler zeminde seçilsin diye biraz açılır.
+pub fn three_colors(img: &image::RgbaImage) -> Option<[Color32; 3]> {
+    if img.width() == 0 || img.height() == 0 {
+        return None;
+    }
+    let small = image::imageops::thumbnail(img, 28, 28);
+    let pixels: Vec<[f32; 3]> = small.pixels().filter(|p| p[3] >= 128).map(|p| [p[0] as f32, p[1] as f32, p[2] as f32]).collect();
+    let distance = |a: &[f32; 3], b: &[f32; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>();
+    // Başlangıç merkezleri birbirinden uzak seçilir; sonuç her çalıştırmada aynıdır.
+    let mut centers = vec![*pixels.first()?];
+    while centers.len() < 3 {
+        let nearest = |p: &[f32; 3]| centers.iter().map(|c| distance(p, c)).fold(f32::MAX, f32::min);
+        let far = pixels.iter().max_by(|a, b| nearest(a).total_cmp(&nearest(b)))?;
+        centers.push(*far);
+    }
+    let mut counts = [0usize; 3];
+    for _ in 0..8 {
+        let mut sums = [[0.0f32; 3]; 3];
+        counts = [0; 3];
+        for p in &pixels {
+            let best = (0..3).min_by(|a, b| distance(p, &centers[*a]).total_cmp(&distance(p, &centers[*b])))?;
+            (0..3).for_each(|i| sums[best][i] += p[i]);
+            counts[best] += 1;
+        }
+        for k in 0..3 {
+            if counts[k] > 0 {
+                centers[k] = sums[k].map(|v| v / counts[k] as f32);
+            }
+        }
+    }
+    let mut order = [0, 1, 2];
+    order.sort_by_key(|k| std::cmp::Reverse(counts[*k]));
+    Some(order.map(|k| {
+        let [r, g, b] = centers[k].map(|v| v as u8);
+        let color = Color32::from_rgb(r, g, b);
+        let light = crate::theme::luma(color);
+        if light < 0.16 {
+            crate::theme::mix(color, Color32::WHITE, 0.16 - light)
+        } else {
+            color
+        }
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +231,26 @@ mod tests {
         }
         let c = dominant_color(&img).unwrap();
         assert!(c.b() > c.r() + 40, "mavi öne çıkmalı: {c:?}");
+    }
+
+    #[test]
+    fn the_three_main_colours_are_found() {
+        let mut img = solid([220, 30, 30, 255], 60, 60);
+        for y in 0..60 {
+            for x in 0..60 {
+                if y >= 48 {
+                    img.put_pixel(x, y, image::Rgba([30, 200, 40, 255]));
+                } else if x >= 40 {
+                    img.put_pixel(x, y, image::Rgba([40, 60, 230, 255]));
+                }
+            }
+        }
+        let [a, b, c] = three_colors(&img).unwrap();
+        assert!(a.r() > 180 && a.g() < 70, "{a:?}");
+        assert!(b.b() > 180 && b.r() < 90, "{b:?}");
+        assert!(c.g() > 160 && c.r() < 80, "{c:?}");
+        assert_eq!(three_colors(&solid([0; 4], 8, 8)), None);
+        assert!(three_colors(&solid([0, 0, 0, 255], 8, 8)).is_some());
     }
 
     #[test]

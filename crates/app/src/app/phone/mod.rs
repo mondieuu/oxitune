@@ -4,12 +4,14 @@
 
 mod collections;
 pub mod draw;
+pub mod glass;
 mod home;
 mod pages;
 mod rules;
 mod screens;
 mod settings;
 mod share;
+mod shell;
 mod vinyra;
 
 use std::collections::{HashMap, HashSet};
@@ -189,6 +191,8 @@ pub enum Pick {
     Genre(usize),
     Order,
     Limit,
+    /// Camın koyuluğu.
+    Tint,
 }
 
 /// Görsel olarak paylaşılacak şarkı ve varsa sözleri.
@@ -242,6 +246,18 @@ pub struct PhoneState {
     detail: Option<View>,
     /// Açık sayfanın altında kalanlar ve kaydırma yerleri; geri gidince açılır.
     trail: Vec<(View, u32)>,
+    /// Geri gidilen sayfalar; "ileri" bunları yeniden açar.
+    future: Vec<View>,
+    /// Cam görünümü: sağdaki "Sıradakiler" paneli açık mı?
+    drawer: bool,
+    /// Cam görünümünün çalan ekranında sağda ne olduğu.
+    side: shell::Side,
+    /// Cam görünümünde kenar çubuğu darken açılan arama alanı: açıldığı an.
+    finding: Option<f64>,
+    /// Sesi kapatmadan önceki düzey.
+    loud: f32,
+    /// Pencerenin açılacağı yer (cam görünümünde menü, tıklanan yerde açılır).
+    sheet_from: Option<egui::Pos2>,
     /// Liste sürüklenerek sıralanıyor.
     arranging: bool,
     /// Sürüklenen satır ve ne kadar kaydığı.
@@ -431,6 +447,12 @@ pub fn smart_cards(stats: &Stats, tracks: &[Track]) -> Vec<Card> {
             })
         })
         .collect()
+}
+
+/// Kapağı olmayan şarkının zemin renkleri, adından üretilir.
+fn hsl_colors(seed: Option<&str>) -> [egui::Color32; 3] {
+    let hue = seed.map_or(345.0, draw::hue_of);
+    [draw::hsl(hue, 0.55, 0.42), draw::hsl(hue + 45.0, 0.5, 0.34), draw::hsl(hue + 300.0, 0.5, 0.36)]
 }
 
 /// Türler: en kalabalık olan önce, türü bilinmeyenler en sonda.
@@ -646,7 +668,11 @@ impl App {
     // ---------------------------------------------------------------- çalma
 
     pub(super) fn is_phone(&self) -> bool {
-        self.theme == ThemeKind::Oxitune
+        self.theme.is_phone()
+    }
+
+    pub(super) fn is_glass(&self) -> bool {
+        self.theme == ThemeKind::Glass
     }
 
     /// Görünen listeyi çalma sırası yapar ve `index`ten başlatır.
@@ -769,6 +795,7 @@ impl App {
 
     /// Sayfayı açar; açık bir sayfanın içindeyse onun üstüne gelir.
     fn open_view(&mut self, view: View) {
+        self.phone.future.clear();
         if self.phone.detail.as_ref() != Some(&view) {
             self.phone.sort = Sort::ListOrder;
         }
@@ -787,6 +814,7 @@ impl App {
     /// Geri: altta kalan sayfa varsa ona, yoksa ana ekrana döner.
     fn close_detail(&mut self) {
         self.phone.adder.set(false, &self.ctx);
+        self.phone.future.extend(self.phone.detail.clone());
         match self.phone.trail.pop() {
             Some((view, visit)) => {
                 self.phone.detail = Some(view);
@@ -809,6 +837,14 @@ impl App {
     }
 
     fn open_sheet(&mut self, sheet: Sheet) {
+        if self.is_glass() && matches!(sheet, Sheet::Queue) {
+            self.phone.drawer = true;
+            return;
+        }
+        // Menüden açılan alt menü, ilkinin yerinde kalır.
+        if self.phone.sheet.is_none() || self.phone.sheet_from.is_none() {
+            self.phone.sheet_from = self.ctx.input(|i| i.pointer.interact_pos());
+        }
         self.phone.sheet = Some(sheet);
         self.phone.sheet_at = self.ctx.input(|i| i.time);
     }
@@ -973,23 +1009,32 @@ impl App {
     // ---------------------------------------------------------------- tuşlar
 
     pub(super) fn phone_keys(&mut self, ctx: &egui::Context) {
-        let (escape, back, find) = ctx.input(|i| {
+        let glass = self.is_glass();
+        let (escape, back, forward, find) = ctx.input(|i| {
+            let alt = glass && i.modifiers.alt;
             (
                 i.key_pressed(egui::Key::Escape),
-                i.pointer.button_pressed(egui::PointerButton::Extra1),
+                i.pointer.button_pressed(egui::PointerButton::Extra1) || alt && i.key_pressed(egui::Key::ArrowLeft),
+                i.pointer.button_pressed(egui::PointerButton::Extra2) || alt && i.key_pressed(egui::Key::ArrowRight),
                 i.modifiers.command && i.key_pressed(egui::Key::F),
             )
         });
-        if escape || back {
+        if forward && self.phone.sheet.is_none() && !self.phone.now.is_open() {
+            self.phone_forward();
+        }
+        if escape && self.phone.sheet.is_none() && !self.phone.now.is_open() && glass && self.phone.drawer {
+            self.phone.drawer = false;
+        } else if escape || back {
             self.phone_back();
         }
         if find && self.phone.sheet.is_none() && !self.phone.now.is_open() {
-            let id = if self.phone.detail_slide.is_open() {
+            let id = if self.phone.detail_slide.is_open() && !glass {
                 self.phone.searching = true;
                 "phone-detail-search"
             } else {
                 "phone-home-search"
             };
+            self.phone.finding = glass.then(|| ctx.input(|i| i.time));
             ctx.memory_mut(|m| m.request_focus(egui::Id::new(id)));
         }
     }

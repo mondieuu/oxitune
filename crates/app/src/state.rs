@@ -11,7 +11,7 @@ use oxitune_core::{Lang, Library, PlaybackOrder, Playlist, PlaylistKind, Queue, 
 use oxitune_plugins::jellyfin::Connection;
 use oxitune_plugins::EqSettings;
 
-use crate::app::{Kept, Outbox};
+use crate::app::{GlassSettings, Kept, Outbox};
 use crate::theme::ThemeKind;
 use serde::{Deserialize, Serialize};
 
@@ -107,6 +107,8 @@ pub struct SavedState {
     pub listenbrainz: String,
     /// Pencere kapatılınca bildirim alanında çalışmayı sürdür.
     pub close_to_tray: bool,
+    /// Cam görünümünün ayarları.
+    pub glass: GlassSettings,
     /// Şarkı indirme (Vinyra) ayarları.
     pub vinyra: VinyraSettings,
     /// Akıllı listeler, klasörler, son aramalar, favori albüm ve sanatçılar.
@@ -150,6 +152,7 @@ impl Default for SavedState {
             stats: Stats::default(),
             listenbrainz: String::new(),
             close_to_tray: false,
+            glass: GlassSettings::default(),
             vinyra: VinyraSettings::default(),
             kept: Kept::default(),
             outbox: Outbox::default(),
@@ -366,5 +369,12 @@ mod tests {
     #[test]
     fn tags_are_not_written_unless_the_user_asks() {
         assert!(!SavedState::default().write_tags);
+    }
+
+    #[test]
+    fn unknown_look_falls_back_to_default_without_losing_state() {
+        let state: SavedState = serde_json::from_str(r#"{"look":"FutureLook","volume":0.42}"#).unwrap();
+        assert_eq!(state.theme, ThemeKind::default());
+        assert!((state.volume - 0.42).abs() < 1e-6);
     }
 }

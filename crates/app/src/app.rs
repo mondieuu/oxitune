@@ -32,6 +32,7 @@ mod upload;
 mod vinyra;
 
 pub use outbox::Outbox;
+pub use phone::glass::GlassSettings;
 pub use phone::{list_cover, Kept};
 use phone::QUEUE;
 
@@ -208,6 +209,8 @@ pub struct App {
     cover: Option<egui::TextureHandle>,
     /// Çalan parçanın kapağından çıkarılan baskın renk.
     accent: Option<Color32>,
+    /// Çalan kapağın öne çıkan üç rengi.
+    cover_colors: Option<[Color32; 3]>,
     /// Windows medya kartı için yazılan kapak dosyası; iki ad dönüşümlü kullanılır
     /// (kart eskisini okurken yenisi yazılabilsin).
     media_cover: Option<PathBuf>,
@@ -248,6 +251,7 @@ pub struct App {
     watch_at: Option<std::time::Instant>,
     /// Pencere kapatılınca program bildirim alanında çalışmayı sürdürsün mü?
     pub(crate) close_to_tray: bool,
+    pub(crate) glass: GlassSettings,
     /// Pencere şu an bildirim alanına küçültülmüş mü?
     in_tray: bool,
     /// Gerçekten çıkılıyor (kapatma, bildirim alanına küçültmeye çevrilmez).
@@ -392,6 +396,8 @@ impl App {
             upcoming: None,
             watch_at: None,
             close_to_tray: saved.close_to_tray,
+            glass: saved.glass,
+            cover_colors: None,
             in_tray: false,
             quitting: false,
             mini: false,
@@ -490,6 +496,7 @@ impl App {
             device_id: self.server.device_id.clone(),
             stats: self.stats.clone(),
             close_to_tray: self.close_to_tray,
+            glass: self.glass,
             vinyra: self.vinyra.settings.clone(),
             kept: self.phone.kept.clone(),
             outbox: self.server.outbox.clone(),
@@ -789,12 +796,14 @@ impl App {
 
     fn load_cover(&mut self, track_path: &std::path::Path) {
         self.accent = None;
+        self.cover_colors = None;
         self.media_cover = None;
         self.cover = enrich::load_cover_bytes(&self.data_dir, track_path)
             .and_then(|bytes| image::load_from_memory(&bytes).ok())
             .map(|decoded| {
                 let rgba = decoded.thumbnail(600, 600).to_rgba8();
                 self.accent = crate::covers::dominant_color(&rgba);
+                self.cover_colors = crate::covers::three_colors(&rgba);
                 // Windows medya kartı kapağı dosyadan okur.
                 self.cover_serial ^= 1;
                 let file = self.data_dir.join(format!("media-cover-{}.png", self.cover_serial));
@@ -2908,7 +2917,17 @@ fn install_fonts(ctx: &egui::Context, theme: ThemeKind) {
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
         .join("Fonts");
     let mut fonts = egui::FontDefinitions::default();
-    if theme.is_modern() {
+    if theme == ThemeKind::Glass {
+        // Inter 4.1 (SIL Open Font License) programın içinde gelir.
+        for (name, bytes) in [
+            ("inter", &include_bytes!("../../../assets/fonts/Inter-Regular.ttf")[..]),
+            ("inter-semibold", &include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf")[..]),
+            ("inter-bold", &include_bytes!("../../../assets/fonts/Inter-Bold.ttf")[..]),
+        ] {
+            fonts.font_data.insert(name.to_string(), egui::FontData::from_static(bytes));
+        }
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "inter".to_string());
+    } else if theme.is_modern() {
         // Modern tema, Windows'un Segoe UI yazı tipini kullanır.
         if let Ok(bytes) = std::fs::read(fonts_dir.join("segoeui.ttf")) {
             fonts.font_data.insert("segoeui".to_string(), egui::FontData::from_owned(bytes));
@@ -2919,7 +2938,9 @@ fn install_fonts(ctx: &egui::Context, theme: ThemeKind) {
     let base = fonts.families[&egui::FontFamily::Proportional].clone();
     for (family, file) in [("semibold", "seguisb.ttf"), ("bold", "segoeuib.ttf")] {
         let mut list = base.clone();
-        if let Ok(bytes) = std::fs::read(fonts_dir.join(file)) {
+        if theme == ThemeKind::Glass {
+            list.insert(0, format!("inter-{family}"));
+        } else if let Ok(bytes) = std::fs::read(fonts_dir.join(file)) {
             fonts.font_data.insert(file.to_string(), egui::FontData::from_owned(bytes));
             list.insert(0, file.to_string());
         }
